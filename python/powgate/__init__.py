@@ -25,7 +25,7 @@ from .autonomy import (
     observations_from_audit, prepare_autonomous_proposal, snapshot_stats,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 __all__ = [
     "Gate", "GateConfigError", "Request", "Response", "hash_gate_options",

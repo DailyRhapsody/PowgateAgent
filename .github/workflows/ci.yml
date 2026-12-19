@@ -37,3 +37,29 @@ jobs:
         run: cargo test
       - name: Build release binary
         run: cargo build --release
+
+  edge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check generated assets are up to date
+        run: |
+          node tools/build_assets.mjs
+          git diff --exit-code edge/solver-text.mjs php/powgate.php
+      - name: Run edge adapter tests
+        run: node --test edge/test/*.test.mjs
+
+  php:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+      - name: Lint single-file gate
+        run: php -l php/powgate.php
+      - name: Run PHP tests
+        run: php php/tests/test.php

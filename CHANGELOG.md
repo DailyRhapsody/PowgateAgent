@@ -4,6 +4,25 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 2.1.0 — 2026-12-19
+
+- **Edge adapter (`edge/`) for Cloudflare Workers / Next.js middleware / Vercel Edge / Deno / Bun:**
+  `powgate-edge.mjs` (zero dependencies) implements the same cookie/HMAC protocol, policy options, challenge
+  page, endpoints and stats shape; `clientIpHeader` (cf-connecting-ip / x-forwarded-for), memory, Upstash REST
+  and Cloudflare KV stores, `createChainedAuditSink` producing the same seq/prev/hash audit entries. Covers the
+  JS-only platforms lost with the Node removal. 5 node:test cases, including its chained audit log verified by
+  the Python CLI.
+- **PHP single-file gate (`php/powgate.php`) for shared hosting / WordPress:** generated from
+  `php/powgate.template.php` + shared solver; HMAC cookies, challenge/verify, CIDR, trusted proxies, file-based
+  store (rate limit, violations, nonce, shadow, stats), hash-chained audit log, stats/metrics endpoints,
+  `handleEndpointsAndExit()` / `check()` integration and a WordPress mu-plugin wrapper. PHP 8.6 E2E behind `php -S`
+  passed (challenge → solve → verify → replay 400 → pass → forward → robots → POST intact → stats) and its
+  7-entry audit log verified by the Python CLI. `php php/tests/test.php` → PHP_UNIT_OK.
+- Shared solver: `python/powgate/solver.js` is the single JS source; `tools/build_assets.mjs` regenerates
+  `edge/solver-text.mjs` and `php/powgate.php`; Rust includes the same file.
+- Coverage matrix added to README (server / Python / PHP shared hosting / Cloudflare / Next.js).
+- CI: added edge (Node) and PHP jobs; Python 2.1.0, Rust 2.1.0.
+
 ## 2.0.0 — 2026-12-19
 
 - **JavaScript minimized:** removed the entire Node/JavaScript server implementation (`src/`, `bin/`, JS tests,

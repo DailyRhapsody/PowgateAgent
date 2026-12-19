@@ -4,7 +4,21 @@ An open-source proof-of-work (PoW) gate for websites, with a control-plane agent
 
 - **Python** (`python/powgate`) is the main implementation: WSGI/ASGI/Django middleware, Redis/memory stores, Thompson adaptive policy, control-plane agent (`inspect / propose / apply / verify / run`) and autonomous loop with rollback.
 - **Rust** (`rust/`, crate `powgate-proxy`) is a single-binary reverse proxy for any HTTP site (PHP, WordPress, static, Python, Node, Java…), protocol- and audit-compatible with the Python implementation.
-- **JavaScript is reduced to one file**: `python/powgate/solver.js`, the browser-side PoW solver embedded into the challenge page. It cannot be removed while the proof of work is computed in the visitor's browser (WASM would still need JS glue and more code). Server-side JavaScript / Node is gone as of v2.0.0 (the last Node version is the `v1.4.0` tag).
+- **Edge adapter (JavaScript, `edge/`)** for Cloudflare Workers / Workers Routes, Next.js middleware, Vercel Edge, Deno / Bun — the platforms where only JS can run. It is a self-contained implementation of the same protocol (`powgate-edge.mjs`) with Workers/KV/Upstash stores and a chained audit sink; the browser solver (`python/powgate/solver.js`) is the only other JS, generated into `edge/solver-text.mjs`.
+- **PHP single-file gate (`php/powgate.php`)** for shared hosting / WordPress — the runtime that almost every remaining site has. Same protocol and audit format; `php/wordpress-mu-plugin.php` is a ready mu-plugin.
+- **JavaScript accounted for**: one browser solver (`python/powgate/solver.js`, ~4.8 KB, also embedded in the PHP single file and compiled into the Rust binary) plus the edge adapter (`edge/powgate-edge.mjs`, the only way to run on JS-only platforms). Server-side Node was removed in v2.0.0 (last Node version: `v1.4.0`).
+
+## Coverage by hosting type
+
+| Site runs on | Entry point |
+|---|---|
+| Any server / VPS / Docker (PHP, WordPress, static, Python, Node, Java…) | Rust `powgate-proxy` reverse proxy |
+| Python apps: Django / Flask / FastAPI | Python middleware (`powgate.django_middleware`, `powgate.flask`, `powgate.asgi`) |
+| Shared hosting / WordPress (PHP only) | `php/powgate.php` single file or WordPress mu-plugin |
+| Cloudflare Workers / Workers Routes (can front any origin) | `edge/powgate-edge.mjs` (store: KV or Upstash) |
+| Next.js / Vercel Edge | `edge/powgate-edge.mjs` in `middleware.ts` |
+
+The audit CLI, adaptive Thompson policy and autonomous agent use the Python `powgate` package; they read the same `/__powgate/stats` JSON and the same hash-chained audit format written by the Rust, PHP and edge implementations (cross-verified in tests).
 
 ## Quick start
 
@@ -123,6 +137,8 @@ Optional model brain (`--brain openai`, `POWGATE_LLM_URL` / `POWGATE_LLM_KEY` / 
 
 - [python/README.md](python/README.md) — Django/Flask/FastAPI middleware, options, IP resolution, stores, agent CLI, parity notes.
 - [rust/README.md](rust/README.md) — standalone reverse proxy build/run, scope, parity notes.
+- [edge/README.md](edge/README.md) — Cloudflare Workers / Next.js middleware adapter, Upstash/KV stores, chained audit sink.
+- [php/README.md](php/README.md) — single-file PHP gate, WordPress mu-plugin, `storePath`/`auditPath` options.
 - [docs/agent.md](docs/agent.md) — agent/autonomy model, event schema, rollback rules, threat boundaries.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development and release process. [SECURITY.md](SECURITY.md) — reporting and scope. [CHANGELOG.md](CHANGELOG.md) — versions.
 
@@ -140,6 +156,12 @@ Optional model brain (`--brain openai`, `POWGATE_LLM_URL` / `POWGATE_LLM_KEY` / 
 ```bash
 PYTHONPATH=python python3 -m unittest discover -s python/tests -v   # 25 tests
 cd rust && cargo test                                               # 9 tests
+node --test edge/test/*.test.mjs                                    # 5 tests
+php php/tests/test.php                                              # 1 script, many assertions
+node tools/build_assets.mjs    # regenerate edge/solver-text.mjs + php/powgate.php from solver.js
 ```
+
+Assets: `python/powgate/solver.js` is the single source for the browser solver; `node tools/build_assets.mjs` regenerates `edge/solver-text.mjs` and `php/powgate.php` from it (Rust compiles the same file in via `include_str!`).
+- Cross-language checks done: Python verifies its own chained audit log; edge (JS) chained audit log verified by Python CLI; PHP audit log verified by Python CLI; Rust audit log verified by Python CLI (earlier release) and Rust/Python/PHP/edge all share the same canonical JSON hash chain.
 
 License: MIT.
