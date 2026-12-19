@@ -1,6 +1,6 @@
-# powgate — auditable proof-of-work gate + autonomous policy agent
+# PowgateAgent — auditable proof-of-work gate + autonomous policy agent
 
-An open-source proof-of-work (PoW) gate for websites, with a control-plane agent and a tamper-evident audit log.
+An open-source proof-of-work (PoW) gate for websites, with a control-plane agent and a tamper-evident audit log. The repository/project name is **PowgateAgent**; the Python package and CLI stay `powgate` (`pip install ./python`, `python -m powgate`).
 
 - **Python** (`python/powgate`) is the main implementation: WSGI/ASGI/Django middleware, Redis/memory stores, Thompson adaptive policy, control-plane agent (`inspect / propose / apply / verify / run`) and autonomous loop with rollback.
 - **Rust** (`rust/`, crate `powgate-proxy`) is a single-binary reverse proxy for any HTTP site (PHP, WordPress, static, Python, Node, Java…), protocol- and audit-compatible with the Python implementation.

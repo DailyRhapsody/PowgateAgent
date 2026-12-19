@@ -23,7 +23,7 @@ fn usage() -> String {
         "powgate-proxy {} — standalone proof-of-work gate reverse proxy (Rust)\n\n\
 Usage:\n  powgate-proxy --upstream http://127.0.0.1:3000 [--port 8787] [--host 127.0.0.1] [--audit audit.jsonl]\n  powgate-proxy --policy site.json [--port ..] [--host ..] [--audit ..]\n  powgate-proxy --version | --help\n\n\
 Environment:\n  POWGATE_SECRET   HMAC secret (wins over policy file); required (>=16 chars)\n\n\
-Policy: same JSON shape/options as adaptive-pow-gate (gate.difficulty, allowPaths, trustedProxies,\n\
+Policy: same JSON shape/options as the Python powgate package (gate.difficulty, allowPaths, trustedProxies,\n\
 clientIpHeader, rateLimit, ...). Proxy keys: upstream, upstreams{{Host: url}}, port, host, maxBodyBytes.\n\
 Scope: fixed difficulty + violation escalation + shadow counters; Thompson adaptive promotion remains in JS/Python.",
         VERSION

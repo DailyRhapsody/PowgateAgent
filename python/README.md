@@ -1,4 +1,4 @@
-# powgate (Python)
+# powgate (Python) — PowgateAgent's main implementation
 
 Proof-of-work bot gate for Python web frameworks — the main implementation of this repository.
 

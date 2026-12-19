@@ -1,7 +1,7 @@
 """powgate — proof-of-work bot gate for Python web frameworks (WSGI/ASGI/Django).
 
 Same cookie/HMAC wire format, policy option names, endpoints and hash-chained audit
-log format as the JavaScript adaptive-pow-gate package.
+log format as the original Node implementation (available at tag v1.4.0).
 """
 
 from .audit import (

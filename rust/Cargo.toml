@@ -2,7 +2,7 @@
 name = "powgate-proxy"
 version = "2.1.0"
 edition = "2021"
-description = "Standalone proof-of-work gate reverse proxy (Rust port, same cookie/protocol/audit format as adaptive-pow-gate)"
+description = "PowgateAgent reverse proxy: standalone proof-of-work gate (same cookie/protocol/audit format as the Python powgate package)"
 license = "MIT"
 
 [[bin]]

@@ -1,6 +1,6 @@
 //! powgate-proxy — standalone PoW gate reverse proxy (Rust).
 //!
-//! Wire-compatible with adaptive-pow-gate (JS) and powgate (Python):
+//! Wire-compatible with the Python `powgate` implementation (and the original Node version at v1.4.0):
 //! - `powgate_seed` / `powgate_pass` cookies: base64url(JSON) + "." + hex HMAC-SHA256(secret, kind+":"+body)
 //! - `/__powgate/verify`, `/__powgate/stats`, `/__powgate/metrics`
 //! - policy option names (camelCase) and audit JSONL hash-chain (verifiable by JS `powgate agent verify`)

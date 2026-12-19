@@ -4,6 +4,10 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## Unreleased
+
+- Project/repository renamed to **PowgateAgent** (was `adaptive-pow-gate`) to reflect the agent + auditable middleware identity; Python package/CLI remain `powgate`, Rust crate `powgate-proxy`, PHP class `PowgateGate`. README title/branding and stale comments updated.
+
 ## 2.1.0 — 2026-12-19
 
 - **Edge adapter (`edge/`) for Cloudflare Workers / Next.js middleware / Vercel Edge / Deno / Bun:**
