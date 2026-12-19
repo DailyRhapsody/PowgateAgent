@@ -1,0 +1,59 @@
+{
+  "name": "adaptive-pow-gate",
+  "version": "1.0.0",
+  "description": "Drop-in proof-of-work bot gate for any website: adaptive difficulty, zero dependencies, reverse-proxy and framework adapters.",
+  "type": "module",
+  "license": "MIT",
+  "author": "DailyRhapsody",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DailyRhapsody/adaptive-pow-gate.git"
+  },
+  "homepage": "https://github.com/DailyRhapsody/adaptive-pow-gate#readme",
+  "bugs": {
+    "url": "https://github.com/DailyRhapsody/adaptive-pow-gate/issues"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./gate": "./src/gate.js",
+    "./policy": "./src/policy.js",
+    "./adapters": "./src/adapters.js",
+    "./store": "./src/store.js",
+    "./proxy": "./src/proxy.js",
+    "./challenge": "./src/challenge.js",
+    "./sim": "./src/sim.js"
+  },
+  "bin": {
+    "powgate": "./bin/powgate.js"
+  },
+  "files": [
+    "src",
+    "bin",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "docs",
+    "examples"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "sim": "node bin/powgate.js sim",
+    "demo": "node bin/powgate.js demo",
+    "check": "node bin/powgate.js check --policy examples/powgate.policy.json"
+  },
+  "keywords": [
+    "proof-of-work",
+    "bot-protection",
+    "anti-scraping",
+    "ai-crawlers",
+    "pow",
+    "adaptive",
+    "rate-limit",
+    "middleware",
+    "cloudflare-workers",
+    "reverse-proxy"
+  ]
+}
