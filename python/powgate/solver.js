@@ -59,10 +59,24 @@
   var expected = Math.pow(16, cfg.difficulty | 0);
   var max = Math.max(500000, Math.round(expected * 8));
   var i = 0;
+  var t0 = Date.now();
   function setStatus(msg) { if (status) status.textContent = msg; }
   function setBar(frac) { if (bar) bar.style.width = Math.max(4, Math.min(100, Math.round(frac * 100))) + '%'; }
 
   function fail(msg) { setStatus(msg); setBar(0); var b = document.getElementById('pg-retry'); if (b) b.style.display = 'inline-block'; }
+
+  // Report friction (timeout / give-up) to the server so it can learn which difficulty is too costly for humans.
+  function report(kind) {
+    try {
+      fetch(cfg.verify, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ report: kind, ms: Date.now() - t0 }),
+      }).catch(function () {});
+    } catch (e) {}
+  }
 
   function submit(counter) {
     setStatus(t.retrying || '');
@@ -75,7 +89,7 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ counter: counter }),
+        body: JSON.stringify({ counter: counter, ms: Date.now() - t0 }),
       }).then(function (r) { done(r.ok); }).catch(function () { fail(t.network || 'Network error'); });
     } catch (e) { fail(t.network || 'Network error'); }
   }
@@ -87,12 +101,12 @@
       if (sha256hex(cfg.nonce + ':' + c).indexOf(prefix) === 0) { submit(c); return; }
     }
     setBar(i / max);
-    if (i >= max) { fail(t.timeout || 'Timed out'); return; }
+    if (i >= max) { report('timeout'); fail(t.timeout || 'Timed out'); return; }
     setTimeout(tick, 0);
   }
 
   var retry = document.getElementById('pg-retry');
-  if (retry) retry.addEventListener('click', function () { window.location.reload(); });
+  if (retry) retry.addEventListener('click', function () { report('give_up'); setTimeout(function () { window.location.reload(); }, 120); });
   setStatus(t.working || '');
   setTimeout(tick, 30);
 })();

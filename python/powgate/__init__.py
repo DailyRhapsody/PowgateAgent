@@ -19,13 +19,14 @@ from .agent import (
     audit_proposal, build_candidates, create_openai_brain, heuristic_brain, policy_hash,
     propose, validate_change,
 )
+from .sim import compare as compare_policies, simulate
 from .autonomy import (
     DEFAULT_AUTONOMY, AutonomousAgent, default_agent_state, evaluate_rollback,
     filter_auto_approvable, normalize_agent_state, normalize_autonomy,
     observations_from_audit, prepare_autonomous_proposal, snapshot_stats,
 )
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 __all__ = [
     "Gate", "GateConfigError", "Request", "Response", "hash_gate_options",
@@ -40,4 +41,5 @@ __all__ = [
     "DEFAULT_AUTONOMY", "AutonomousAgent", "default_agent_state", "evaluate_rollback",
     "filter_auto_approvable", "normalize_agent_state", "normalize_autonomy",
     "observations_from_audit", "prepare_autonomous_proposal", "snapshot_stats",
+    "compare_policies", "simulate",
 ]

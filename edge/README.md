@@ -73,7 +73,7 @@ export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)
 
 ## Scope / parity
 
-Implemented: fixed difficulty, per-IP violation escalation (`adaptive.violationsToEscalate` → `adaptive.max`), shadow counters, rate limits, IPv4/IPv6 CIDR incl. `::ffff:`, `allowPaths`/`denyPaths`/`allowBots`/`allowExtensions`, `allowIps`/`denyIps`, `clientIpHeader`, `secureCookies`, `adminToken`, `/__powgate/verify|stats|metrics`, audit events (`gate.decision`, `gate.verify`), chained audit sink, Upstash/KV/memory stores.
+Implemented: fixed difficulty, per-IP violation escalation (`adaptive.violationsToEscalate` → `adaptive.max`), shadow counters, rate limits, IPv4/IPv6 CIDR incl. `::ffff:`, `allowPaths`/`denyPaths`/`allowBots`/`allowExtensions`, `allowIps`/`denyIps`, `clientIpHeader`, `secureCookies`, `adminToken`, `/__powgate/verify|stats|metrics`, audit events (`gate.decision`, `gate.verify` with `solveMs`, `gate.challenge.abandon` for timeout/give-up reports), `abandoned` stat, chained audit sink, Upstash/KV/memory stores.
 
 Not ported here: Thompson adaptive promotion and the autonomous agent CLI — run the Python `powgate agent` against the same `/__powgate/stats` endpoint and audit sink if you want autonomous tuning of an edge-deployed gate.
 
@@ -81,7 +81,7 @@ Not ported here: Thompson adaptive promotion and the autonomous agent CLI — ru
 
 ```bash
 node tools/build_assets.mjs          # regenerate solver-text.mjs if python/powgate/solver.js changed
-node --test edge/test/*.test.mjs     # 5 tests
+node --test edge/test/*.test.mjs     # 6 tests
 ```
 
 Covers challenge → solve → verify → pass → replay 400, Accept-header bypass resistance, Workers `(request, env, ctx)` arg passing, rate limits, shadow stats, admin token, CIDR/mapped IPv6, validation, Upstash and KV store adapters, and a chained audit log verified by the Python CLI verifier.

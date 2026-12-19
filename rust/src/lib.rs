@@ -682,6 +682,7 @@ struct Stats {
     failed: u64,
     denied: u64,
     rate_limited: u64,
+    abandoned: u64,
     difficulties: HashMap<u8, u64>,
     shadow: HashMap<String, ShadowStat>,
 }
@@ -706,7 +707,7 @@ impl Gate {
             cfg,
             store: Mutex::new(MemStore::new()),
             stats: Mutex::new(Stats {
-                allowed: 0, challenged: 0, passed: 0, failed: 0, denied: 0, rate_limited: 0,
+                allowed: 0, challenged: 0, passed: 0, failed: 0, denied: 0, rate_limited: 0, abandoned: 0,
                 difficulties: HashMap::new(), shadow: HashMap::new(),
             }),
             audit: audit.map(Mutex::new),
@@ -1036,11 +1037,26 @@ impl Gate {
         }
         let nonce = seed.get("n").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let diff = seed.get("d").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-        let counter = String::from_utf8_lossy(&req.body)
-            .parse::<Value>()
-            .ok()
-            .and_then(|v| v.get("counter").and_then(|c| c.as_str()).map(|s| s.to_string()))
-            .unwrap_or_default();
+        let parsed_body: Value = String::from_utf8_lossy(&req.body).parse::<Value>().unwrap_or(Value::Null);
+        let report = parsed_body.get("report").and_then(|v| v.as_str()).filter(|r| *r == "timeout" || *r == "give_up");
+        if let Some(rep) = report {
+            if let Ok(mut s) = self.stats.lock() {
+                s.abandoned += 1;
+            }
+            let mut ev = Map::new();
+            ev.insert("ipHash".to_string(), json!(self.hash_id(&ip)));
+            ev.insert("difficulty".to_string(), json!(diff));
+            ev.insert("reason".to_string(), json!(rep));
+            if let Some(ms) = parsed_body.get("ms").and_then(|v| v.as_u64()) {
+                if ms <= 600_000 {
+                    ev.insert("ms".to_string(), json!(ms));
+                }
+            }
+            self.emit("gate.challenge.abandon", ev);
+            return GateResponse::json(200, &json!({"recorded": true}));
+        }
+        let solve_ms = parsed_body.get("ms").and_then(|v| v.as_u64()).filter(|v| *v <= 600_000);
+        let counter = parsed_body.get("counter").and_then(|c| c.as_str()).map(|s| s.to_string()).unwrap_or_default();
 
         if !verify_pow(&nonce, &counter, diff) {
             if let Ok(mut s) = self.stats.lock() {
@@ -1065,7 +1081,7 @@ impl Gate {
         if let Ok(mut s) = self.stats.lock() {
             s.passed += 1;
         }
-        self.emit_verify(&ip, true, None, Some(diff));
+        self.emit_verify_full(&ip, true, None, Some(diff), solve_ms);
         let pass_payload = json!({"e": now_ms() + self.cfg.pass_ttl_ms, "r": random_hex(8), "b": if self.cfg.bind_pass_to_subnet { self.hash_id(&ip_subnet(&ip)) } else { String::new() }});
         let pass_token = self.sign_token("pass", &pass_payload);
         let secure = self.is_secure(req);
@@ -1076,6 +1092,10 @@ impl Gate {
     }
 
     fn emit_verify(&self, ip: &str, ok: bool, reason: Option<&str>, difficulty: Option<u8>) {
+        self.emit_verify_full(ip, ok, reason, difficulty, None);
+    }
+
+    fn emit_verify_full(&self, ip: &str, ok: bool, reason: Option<&str>, difficulty: Option<u8>, solve_ms: Option<u64>) {
         let mut ev = Map::new();
         ev.insert("ipHash".to_string(), json!(self.hash_id(ip)));
         ev.insert("ok".to_string(), json!(ok));
@@ -1084,6 +1104,9 @@ impl Gate {
         }
         if let Some(d) = difficulty {
             ev.insert("difficulty".to_string(), json!(d));
+        }
+        if let Some(ms) = solve_ms {
+            ev.insert("solveMs".to_string(), json!(ms));
         }
         self.emit("gate.verify", ev);
     }
@@ -1108,6 +1131,7 @@ impl Gate {
             "failed": s.failed,
             "denied": s.denied,
             "rateLimited": s.rate_limited,
+            "abandoned": s.abandoned,
             "difficulties": s.difficulties.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<String, Value>>(),
             "mode": mode,
             "baseDifficulty": self.cfg.base,
@@ -1134,7 +1158,10 @@ impl Gate {
             format!("powgate_failed_total {}", num("failed")),
             "# HELP powgate_rate_limited_total Requests rejected by rate limit".to_string(),
             "# TYPE powgate_rate_limited_total counter".to_string(),
-            format!("powgate_rate_limited_total {}", num("rate_limited")),
+            format!("powgate_rate_limited_total {}", num("rateLimited")),
+            "# HELP powgate_abandoned_total Client-reported PoW timeouts or give-ups".to_string(),
+            "# TYPE powgate_abandoned_total counter".to_string(),
+            format!("powgate_abandoned_total {}", num("abandoned")),
         ];
         if let Some(Value::Object(diff)) = s.get("difficulties") {
             for (k, v) in diff {
@@ -1432,6 +1459,29 @@ mod tests {
         assert!(text.contains("\"type\":\"gate.verify\""));
         assert!(!text.contains("203.0.113.7"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abandon_report_is_recorded_without_violation() {
+        let gate = Gate::new(test_cfg(json!({"adaptive": {"enabled": true, "shadow": false, "base": 2, "max": 3}, "rateLimit": false})), None);
+        let request = req("/private");
+        let (_dec, resp) = gate.decide(&request);
+        let resp = resp.unwrap();
+        let seed_cookie = resp.set_cookies[0].split(';').next().unwrap().to_string();
+        let mut cookies = HashMap::new();
+        let (k, v) = seed_cookie.split_once('=').unwrap();
+        cookies.insert(k.to_string(), v.to_string());
+        let mut vreq = req("/__powgate/verify");
+        vreq.method = "POST".to_string();
+        vreq.cookies = cookies;
+        vreq.body = json!({"report": "timeout", "ms": 4321}).to_string().into_bytes();
+        let out = gate.verify(&vreq);
+        assert_eq!(out.status, 200);
+        assert!(String::from_utf8_lossy(&out.body).contains("recorded"));
+        let stats = gate.stats_json();
+        assert_eq!(stats["abandoned"], 1);
+        assert_eq!(stats["failed"], 0);
+        assert_eq!(stats["passed"], 0);
     }
 
     #[test]

@@ -119,7 +119,7 @@ class PowgateGate
         $this->store = isset($options['store']) && is_object($options['store']) ? $options['store'] : new PowgateFileStore($storePath);
         $auditPath = isset($options['auditPath']) ? $options['auditPath'] : null;
         $this->audit = $auditPath ? new PowgateAuditLog($auditPath) : (isset($options['auditSink']) ? $options['auditSink'] : null);
-        $this->stats = ['allowed' => 0, 'challenged' => 0, 'passed' => 0, 'failed' => 0, 'denied' => 0, 'rateLimited' => 0, 'difficulties' => [], 'shadow' => []];
+        $this->stats = ['allowed' => 0, 'challenged' => 0, 'passed' => 0, 'failed' => 0, 'denied' => 0, 'rateLimited' => 0, 'abandoned' => 0, 'difficulties' => [], 'shadow' => []];
 
         $stable = $options;
         unset($stable['secret'], $stable['store'], $stable['auditPath'], $stable['auditSink'], $stable['storePath']);
@@ -483,6 +483,20 @@ class PowgateGate
             return self::jsonResponse(['error' => 'seed does not match network', 'retry' => true], 400);
         }
         $body = json_decode(isset($req['body']) ? $req['body'] : '', true);
+        $report = is_array($body) && isset($body['report']) && in_array($body['report'], ['timeout', 'give_up'], true) ? $body['report'] : null;
+        $solveMs = null;
+        if (is_array($body) && isset($body['ms']) && is_numeric($body['ms'])) {
+            $msv = (float) $body['ms'];
+            if ($msv >= 0 && $msv <= 600000) $solveMs = (int) round($msv);
+        }
+        if ($report !== null) {
+            $this->stats['abandoned'] = (isset($this->stats['abandoned']) ? $this->stats['abandoned'] : 0) + 1;
+            $this->bump('abandoned');
+            $payload = ['ipHash' => $this->hashId($ip), 'difficulty' => (int) $seed['d'], 'reason' => $report];
+            if ($solveMs !== null) $payload['ms'] = $solveMs;
+            $this->emit('gate.challenge.abandon', $payload);
+            return self::jsonResponse(['recorded' => true], 200);
+        }
         $counter = is_array($body) && isset($body['counter']) && is_string($body['counter']) ? $body['counter'] : '';
         $valid = $counter !== '' && strlen($counter) <= 32 && ctype_digit($counter)
             && strpos(hash('sha256', $seed['n'] . ':' . $counter), str_repeat('0', (int) $seed['d'])) === 0;
@@ -498,7 +512,9 @@ class PowgateGate
             return self::jsonResponse(['error' => 'seed already used', 'retry' => true], 400);
         }
         $this->stats['passed']++; $this->bump('passed');
-        $this->emit('gate.verify', ['ipHash' => $this->hashId($ip), 'ok' => true, 'difficulty' => (int) $seed['d']]);
+        $verifyEvent = ['ipHash' => $this->hashId($ip), 'ok' => true, 'difficulty' => (int) $seed['d']];
+        if ($solveMs !== null) $verifyEvent['solveMs'] = $solveMs;
+        $this->emit('gate.verify', $verifyEvent);
         $passToken = $this->signToken('pass', ['e' => self::nowMs() + $this->passTtlMs, 'r' => bin2hex(random_bytes(8)), 'b' => $this->bindPassToSubnet ? $this->hashId(self::ipSubnet($ip)) : '']);
         $secure = $this->isSecure($req);
         $res = self::jsonResponse(['ok' => true], 200);
@@ -550,6 +566,7 @@ class PowgateGate
             'allowed' => $get('allowed'), 'challenged' => $get('challenged'),
             'passed' => $get('passed'), 'failed' => $get('failed'),
             'denied' => $get('denied'), 'rateLimited' => $get('rateLimited'),
+            'abandoned' => $get('abandoned'),
             'difficulties' => (object) $difficulties,
             'mode' => $mode, 'baseDifficulty' => $this->base, 'policyHash' => $this->policyHash,
             'shadow' => ['buckets' => $buckets, 'higher' => $higher, 'reasons' => (object) $reasons],
@@ -706,10 +723,24 @@ class PowgateGate
   var expected = Math.pow(16, cfg.difficulty | 0);
   var max = Math.max(500000, Math.round(expected * 8));
   var i = 0;
+  var t0 = Date.now();
   function setStatus(msg) { if (status) status.textContent = msg; }
   function setBar(frac) { if (bar) bar.style.width = Math.max(4, Math.min(100, Math.round(frac * 100))) + '%'; }
 
   function fail(msg) { setStatus(msg); setBar(0); var b = document.getElementById('pg-retry'); if (b) b.style.display = 'inline-block'; }
+
+  // Report friction (timeout / give-up) to the server so it can learn which difficulty is too costly for humans.
+  function report(kind) {
+    try {
+      fetch(cfg.verify, {
+        method: 'POST',
+        credentials: 'same-origin',
+        keepalive: true,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ report: kind, ms: Date.now() - t0 }),
+      }).catch(function () {});
+    } catch (e) {}
+  }
 
   function submit(counter) {
     setStatus(t.retrying || '');
@@ -722,7 +753,7 @@ class PowgateGate
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ counter: counter }),
+        body: JSON.stringify({ counter: counter, ms: Date.now() - t0 }),
       }).then(function (r) { done(r.ok); }).catch(function () { fail(t.network || 'Network error'); });
     } catch (e) { fail(t.network || 'Network error'); }
   }
@@ -734,12 +765,12 @@ class PowgateGate
       if (sha256hex(cfg.nonce + ':' + c).indexOf(prefix) === 0) { submit(c); return; }
     }
     setBar(i / max);
-    if (i >= max) { fail(t.timeout || 'Timed out'); return; }
+    if (i >= max) { report('timeout'); fail(t.timeout || 'Timed out'); return; }
     setTimeout(tick, 0);
   }
 
   var retry = document.getElementById('pg-retry');
-  if (retry) retry.addEventListener('click', function () { window.location.reload(); });
+  if (retry) retry.addEventListener('click', function () { report('give_up'); setTimeout(function () { window.location.reload(); }, 120); });
   setStatus(t.working || '');
   setTimeout(tick, 30);
 })();

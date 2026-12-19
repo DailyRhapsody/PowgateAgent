@@ -65,7 +65,7 @@ The middleware answers `/__powgate/verify`, `/__powgate/stats` and `/__powgate/m
 
 ## Options
 
-`secret` (required, ≥16 chars; placeholder-looking values rejected), `difficulty`, `adaptive` (`enabled`, `shadow`, `base`, `min`, `max`, `violationsToEscalate`, `cost`, `cooldownMs`, `learnFromFailures`), `store` (default `MemoryStore`; `RedisStore(url=..., token=...)` for Upstash-compatible REST), `seedTtlMs`, `passTtlMs`, `bindSeedToSubnet`, `bindPassToSubnet`, `verifyPath`, `statsPath`, `metricsPath`, `adminToken`, `protectHtmlOnly`, `allowPaths`, `denyPaths`, `allowBots`, `allowExtensions`, `allowIps`, `denyIps`, `trustedProxies`, `clientIpHeader`, `secureCookies`, `rateLimit`, `verifyRateLimit`, `violationWindowSeconds`, `armsTtlSeconds`, `locale`, `siteName`, `auditSink`, `clock`, `rng`, `ipResolver`.
+`secret` (required, ≥16 chars; placeholder-looking values rejected), `difficulty`, `adaptive` (`enabled`, `shadow`, `base`, `min`, `max`, `violationsToEscalate`, `cost`, `cooldownMs`, `learnFromFailures`, `learnAbandons`, `model`, `humanBudgetMs`, `frictionWeight`), `store` (default `MemoryStore`; `RedisStore(url=..., token=...)` for Upstash-compatible REST), `seedTtlMs`, `passTtlMs`, `bindSeedToSubnet`, `bindPassToSubnet`, `verifyPath`, `statsPath`, `metricsPath`, `adminToken`, `protectHtmlOnly`, `allowPaths`, `denyPaths`, `allowBots`, `allowExtensions`, `allowIps`, `denyIps`, `trustedProxies`, `clientIpHeader`, `secureCookies`, `rateLimit`, `verifyRateLimit`, `violationWindowSeconds`, `armsTtlSeconds`, `locale`, `siteName`, `auditSink`, `clock`, `rng`, `ipResolver`.
 
 Invalid options raise `GateConfigError` at startup; unknown keys are rejected.
 
@@ -86,7 +86,7 @@ gate = PowGateWSGI(app.wsgi_app, secret=secret, difficulty=4, auditSink=audit)
 # Django: POWGATE_CONFIG = {..., "auditSink": audit}
 ```
 
-Writes `gate.decision` and `gate.verify` events with `seq`, `prev`, `hash` (SHA-256 over canonical JSON), 16-hex `ipHash` (never raw IP), no query strings and `policyHash`. Verify:
+Writes `gate.decision`, `gate.verify` (including `solveMs` when the client reports it) and `gate.challenge.abandon` (client-reported `timeout` / `give_up` with `ms`) events with `seq`, `prev`, `hash` (SHA-256 over canonical JSON), 16-hex `ipHash` (never raw IP), no query strings and `policyHash`. Verify:
 
 ```bash
 python -m powgate agent verify --audit audit.jsonl
@@ -118,7 +118,14 @@ python -m powgate agent run --policy site.json --stats stats.json --audit audit.
 
 Also available as the `powgate` console script after `pip install ./python`.
 
-Other CLI helpers: `python -m powgate check --policy site.json` (validate a policy; needs `POWGATE_SECRET`), `python -m powgate solve --nonce <hex> --difficulty 4`.
+Other CLI helpers: `python -m powgate check --policy site.json` (validate a policy; needs `POWGATE_SECRET`), `python -m powgate solve --nonce <hex> --difficulty 4`, `python -m powgate sim --buckets 8 --requests 80 --seeds 3` (offline comparison of `fixed4` / `fixed5` / `thompson` / `contextual`).
+
+### Adaptive model, reward and shadow persistence (v2.2)
+
+- `adaptive.model`: `contextual` (default) = Bayesian linear Thompson sampling per arm over context `[1, suspiciousUa, requestPressure, recentViolations]`; `thompson` = legacy Beta arms (kept for comparison). Legacy Beta state migrates to contextual priors automatically.
+- Reward: human-like context → passed reward `1 − cost·(d−base) − frictionWeight·min(1, solveMs/humanBudgetMs)`, abandoned = 0; bot-like context (suspicious UA / request pressure / violations) → blocked (abandoned or invalid) = 1, passed = 0. `learnAbandons` defaults true; `learnFromFailures` stays false by default.
+- The browser solver posts `{counter, ms}` on success and `{report: "timeout"|"give_up", ms}` on friction; reports are counted as `abandoned` (stats + `powgate_abandoned_total`) and audited as `gate.challenge.abandon`, without incrementing violations.
+- Shadow bucket records and the bucket index live in the shared store (`shadow:<bucket>`, `shadow:index`, 14-day TTL), not process memory; `/__powgate/stats` aggregates them plus `abandoned`, `solveMs {count, avgMs}`, `adaptiveModel`.
 
 - Agent-editable knobs only (7 fields, bounded); `difficulty`, IP/path lists, proxies, secrets and tokens are never agent-editable.
 - Autonomous mode auto-applies only: shadow bootstrap, shadow→adaptive promotion (≥20 buckets / ≥5 flagged), rate-limit raise ×1.5 (≥30 rejections & ≥10% pressure), escalation threshold +1 (≥100 failures & ≥20% failure share). One action per cycle, cooldown, 1 h watch window, automatic rollback on +20 failures with ≥25% failure share, 6 h block on the rolled-back knob, webhook notifications, atomic state file `<policy>.agent-state.json`, all audited.
@@ -131,4 +138,4 @@ Other CLI helpers: `python -m powgate check --policy site.json` (validate a poli
 PYTHONPATH=python python3 -m unittest discover -s python/tests -v
 ```
 
-25 unittest cases: token roundtrips/UTF-8, CIDR/mapped IPv6, full challenge→solve→verify→pass flow, header-bypass resistance, rate limits, trusted proxies, adaptive escalation/shadow, audit chain tamper detection, WSGI and ASGI end-to-end, real FastAPI TestClient roundtrip, agent rules, guardrail tamper rejection, OpenAI brain sandboxing, autonomous bootstrap/cooldown/rollback/block/dry-run, and CLI `agent inspect/propose/apply/verify/run --once` end-to-end.
+36 unittest cases: token roundtrips/UTF-8, CIDR/mapped IPv6, full challenge→solve→verify→pass flow, header-bypass resistance, rate limits, trusted proxies, adaptive escalation/shadow, reward shaping, abandon/invalid learning, contextual arm learning (bot→high, human→low), Thompson model + state migration, timeout report without violation, `solveMs` audit, shadow persistence across workers, solver friction reporting, simulator comparisons + `sim` CLI, audit chain tamper detection, WSGI and ASGI end-to-end, real FastAPI TestClient roundtrip, agent rules, guardrail tamper rejection, OpenAI brain sandboxing, autonomous bootstrap/cooldown/rollback/block/dry-run, and CLI `agent inspect/propose/apply/verify/run --once` end-to-end.

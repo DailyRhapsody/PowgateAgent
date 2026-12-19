@@ -68,8 +68,8 @@ The mu-plugin answers `/__powgate/verify|stats|metrics` immediately (before Word
 
 Same names as Python/Rust: `secret`, `difficulty`, `adaptive` (`enabled`, `shadow`, `base`, `max`, `violationsToEscalate`), `seedTtlMs`, `passTtlMs`, `bindSeedToSubnet`, `bindPassToSubnet`, `passCookie`, `seedCookie`, `verifyPath`, `statsPath`, `metricsPath`, `adminToken`, `protectHtmlOnly`, `allowPaths`, `denyPaths`, `allowBots`, `allowExtensions`, `allowIps`, `denyIps`, `trustedProxies`, `clientIpHeader`, `secureCookies`, `rateLimit`, `verifyRateLimit`, `violationWindowSeconds`, `locale`, `siteName`; PHP-only keys: `storePath`, `auditPath`, `store`.
 
-Scope: fixed difficulty + per-IP violation escalation + shadow counters + stats/metrics persisted in the store. Thompson adaptive promotion and the autonomous agent stay in the Python implementation.
+Records `solveMs` on verify and `gate.challenge.abandon` (`timeout` / `give_up` reasons, counted as `abandoned` without a violation). Scope: fixed difficulty + per-IP violation escalation + shadow counters + stats/metrics persisted in the store. Thompson adaptive promotion and the autonomous agent stay in the Python implementation.
 
 ## Verification
 
-`php tests/test.php` runs unit checks; the end-to-end run behind `php -S` (challenge → solve → verify → replay 400 → pass → forward → robots allowed → POST intact → stats) produced a 7-entry audit log that verified with the Python CLI (`PYTHONPATH=python python3 -m powgate agent verify --audit php-audit.jsonl` → `{"ok": true, "count": 7}`).
+`php tests/test.php` runs unit checks (including the timeout report path); the end-to-end run behind `php -S` (challenge → solve → verify → replay 400 → pass → forward → robots allowed → POST intact → stats) produced a 7-entry audit log that verified with the Python CLI (`PYTHONPATH=python python3 -m powgate agent verify --audit php-audit.jsonl` → `{"ok": true, "count": 7}`).

@@ -4,6 +4,7 @@
     python -m powgate agent propose --policy FILE [--stats ...] [--out proposal.json] [--audit audit.jsonl] [--brain heuristic|openai]
     python -m powgate agent apply --policy FILE --proposal proposal.json --approve [--audit audit.jsonl] [--by NAME]
     python -m powgate agent verify --audit audit.jsonl
+    python -m powgate sim --buckets 8 --requests 60 --seeds 3
     python -m powgate agent run --policy FILE --audit audit.jsonl [--stats FILE|URL] [--once] [--dry-run] [--interval 300] [--min-interval 1800] [--watch 3600] [--notify-url URL] [--brain ...]
 """
 
@@ -26,6 +27,7 @@ from .agent import analyze, apply_proposal, audit_applied, audit_proposal, build
 from .audit import FileAuditLog, verify_audit_log
 from .autonomy import AutonomousAgent, observations_from_audit
 from .gate import Gate, solve_pow
+from .sim import compare as compare_policies
 
 TOP_LEVEL_POLICY_KEYS = {"upstream", "upstreams", "port", "host", "maxBodyBytes", "allowNoUpstream"}
 
@@ -276,6 +278,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sim(args: argparse.Namespace) -> int:
+    models = args.models.split(",") if args.models else None
+    report = compare_policies(models=models, buckets=args.buckets, requests=args.requests, seeds=args.seeds)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
 def _cmd_solve(args: argparse.Namespace) -> int:
     t0 = time.time()
     counter = solve_pow(args.nonce, int(args.difficulty))
@@ -326,6 +335,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--notify-url")
     p.add_argument("--brain", choices=["heuristic", "openai"], default="heuristic")
     p.set_defaults(func=_cmd_run)
+
+    p = sub.add_parser("sim", help="offline simulator: compare fixed / thompson / contextual difficulty policies")
+    p.add_argument("--buckets", type=int, default=8)
+    p.add_argument("--requests", type=int, default=60, help="requests per bucket")
+    p.add_argument("--seeds", type=int, default=3)
+    p.add_argument("--models", help="comma list: fixed4,fixed5,thompson,contextual")
+    p.set_defaults(func=_cmd_sim)
 
     p = sub.add_parser("check", help="validate a policy file")
     p.add_argument("--policy", required=True)

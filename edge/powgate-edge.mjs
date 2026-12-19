@@ -409,7 +409,7 @@ export function createFetchGate(options = {}) {
     maxBodyBytes: options.maxBodyBytes ?? 1024 * 1024,
   };
   const store = options.store || createMemoryStore();
-  const stats = { allowed: 0, challenged: 0, passed: 0, failed: 0, denied: 0, rateLimited: 0, difficulties: {}, shadow: new Map() };
+  const stats = { allowed: 0, challenged: 0, passed: 0, failed: 0, denied: 0, rateLimited: 0, abandoned: 0, difficulties: {}, shadow: new Map() };
   let policyHashPromise = null;
   const stable = {};
   for (const k of [...ALLOWED].sort()) {
@@ -559,6 +559,14 @@ export function createFetchGate(options = {}) {
     }
     let body = null;
     try { body = await request.json(); } catch { body = null; }
+    if (body && typeof body.report === 'string' && (body.report === 'timeout' || body.report === 'give_up')) {
+      stats.abandoned++;
+      const payload = { ipHash: await hashId(ip), difficulty: seed.d, reason: body.report };
+      if (Number.isFinite(body.ms) && body.ms >= 0 && body.ms <= 600000) payload.ms = Math.round(body.ms);
+      await emit('gate.challenge.abandon', payload);
+      return json({ recorded: true }, 200);
+    }
+    const solveMs = body && Number.isFinite(body.ms) && body.ms >= 0 && body.ms <= 600000 ? Math.round(body.ms) : null;
     const counter = body && typeof body.counter === 'string' ? body.counter : '';
     const prefix = '0'.repeat(seed.d);
     const digest = counter && /^\d{1,32}$/.test(counter) ? await sha256Hex(`${seed.n}:${counter}`) : '';
@@ -574,7 +582,7 @@ export function createFetchGate(options = {}) {
       return json({ error: 'seed already used', retry: true }, 400);
     }
     stats.passed++;
-    await emit('gate.verify', { ipHash: await hashId(ip), ok: true, difficulty: seed.d });
+    await emit('gate.verify', { ipHash: await hashId(ip), ok: true, difficulty: seed.d, ...(solveMs !== null ? { solveMs } : {}) });
     const passToken = await signToken('pass', { e: Date.now() + cfg.passTtlMs, r: randomHex(8), b: cfg.bindPassToSubnet ? await hashId(ipSubnet(ip)) : '' });
     const res = json({ ok: true }, 200);
     const secure = isSecure(request);
@@ -596,7 +604,7 @@ export function createFetchGate(options = {}) {
     }
     return {
       allowed: stats.allowed, challenged: stats.challenged, passed: stats.passed, failed: stats.failed,
-      denied: stats.denied, rateLimited: stats.rateLimited, difficulties: stats.difficulties,
+      denied: stats.denied, rateLimited: stats.rateLimited, abandoned: stats.abandoned, difficulties: stats.difficulties,
       mode: cfg.adaptive.shadow ? 'shadow' : cfg.adaptive.enabled ? 'adaptive' : 'fixed',
       baseDifficulty: cfg.adaptive.base, policyHash: await getPolicyHash(),
       shadow: { buckets: stats.shadow.size, higher, reasons },

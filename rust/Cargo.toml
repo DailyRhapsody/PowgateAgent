@@ -1,6 +1,6 @@
 [package]
 name = "powgate-proxy"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "PowgateAgent reverse proxy: standalone proof-of-work gate (same cookie/protocol/audit format as the Python powgate package)"
 license = "MIT"

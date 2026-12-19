@@ -158,6 +158,15 @@ class RedisStore:
             state = None
         prev = state if state is not None else base_arms
         out = apply_fn(prev)
+        prev_arms = (prev or {}).get("arms", {}) if isinstance(prev, dict) else {}
+        if (prev or {}).get("model") == "contextual" or out.get("model") == "contextual" or not all(
+            isinstance(v, list) and len(v) == 2 for v in prev_arms.values()
+        ):
+            args = ["SET", self._key(key), json.dumps(out, separators=(",", ":"))]
+            if ttl_seconds:
+                args += ["EX", str(int(ttl_seconds))]
+            self.command(*args)
+            return out
         keys = set((prev or {}).get("arms", {}).keys()) | set(out.get("arms", {}).keys())
         changed = []
         for k in keys:

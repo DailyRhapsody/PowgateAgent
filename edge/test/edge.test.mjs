@@ -171,3 +171,37 @@ test('edge stores: Upstash REST adapter and KV adapter', async () => {
   assert.equal(await ks.set('n', '2', { nx: true }), null);
   assert.equal(await ks.get('c'), '2');
 });
+
+test('edge gate: friction report (timeout) recorded without violation + solveMs in audit', async () => {
+  const events = [];
+  const sink = createChainedAuditSink((e) => events.push(e));
+  const g = createFetchGate({ secret: SECRET, difficulty: 2, rateLimit: false, clientIpHeader: 'cf-connecting-ip', adminToken: 'admin-token-0123456789', auditSink: sink });
+  const app = g.wrap(() => new Response('ORIGIN'));
+
+  // 1) report timeout on a fresh challenge -> 200 recorded, no violation/failed counter
+  const c1 = await app(makeReq('/private'));
+  const cfg1 = parseCfg(await c1.text());
+  const seed1 = getSetCookies(c1).find((c) => c.startsWith('powgate_seed=')).split(';')[0];
+  assert.ok(cfg1.nonce);
+  const rep = await app(makeReq('/__powgate/verify', { 'content-type': 'application/json', cookie: seed1 }, { method: 'POST', body: JSON.stringify({ report: 'timeout', ms: 4321 }) }));
+  assert.equal(rep.status, 200);
+  assert.deepEqual(await rep.json(), { recorded: true });
+
+  // 2) normal solve carries solveMs into the audit event
+  const c2 = await app(makeReq('/private'));
+  const h2 = await c2.text();
+  const cfg2 = parseCfg(h2);
+  const seed2Cookies = getSetCookies(c2);
+  const seed2 = (seed2Cookies.find((c) => c.startsWith('powgate_seed=')) || getSetCookies(c1).find((c) => c.startsWith('powgate_seed='))).split(';')[0];
+  const counter = solve(cfg2.nonce, 2);
+  const ok = await app(makeReq('/__powgate/verify', { 'content-type': 'application/json', cookie: seed2 }, { method: 'POST', body: JSON.stringify({ counter, ms: 77 }) }));
+  assert.equal(ok.status, 200);
+
+  const stats = await (await app(makeReq('/__powgate/stats', { 'x-powgate-token': 'admin-token-0123456789' }))).json();
+  assert.equal(stats.abandoned, 1);
+  assert.equal(stats.failed, 0);
+  assert.equal(stats.passed, 1);
+  await sink.flush();
+  assert.ok(events.some((e) => e.type === 'gate.challenge.abandon' && e.reason === 'timeout' && e.ms === 4321));
+  assert.ok(events.some((e) => e.type === 'gate.verify' && e.ok === true && e.solveMs === 77));
+});

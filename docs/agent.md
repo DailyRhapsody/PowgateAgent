@@ -20,7 +20,14 @@ Python: `FileAuditLog("audit.jsonl")` passed as `auditSink`. Rust: `--audit audi
 - Sink failures are swallowed (audit must never break a request). `FileAuditLog.append` refuses to continue if the existing file fails verification.
 - Verify: `python -m powgate agent verify --audit audit.jsonl` → `{"ok":true,"count":N,"badAt":null}` exit 0; tampering reports the first bad entry and exit 1.
 
-Event types: `gate.decision`, `gate.verify`, `agent.proposal`, `agent.applied`, `agent.cycle`, `agent.noop`, `agent.rollback`, `agent.error`, `agent.notify_failed`.
+Event types: `gate.decision`, `gate.verify`, `gate.challenge.abandon`, `agent.proposal`, `agent.applied`, `agent.cycle`, `agent.noop`, `agent.rollback`, `agent.error`, `agent.notify_failed`.
+
+## Learning signals (v2.2)
+
+- `gate.challenge.abandon` (`reason`: `timeout` | `give_up`, `difficulty`, optional `ms`): client-reported friction from the browser solver; recorded as `abandoned` and never counted as a violation.
+- `gate.verify` success carries `solveMs` when the browser reports it; stats expose `abandoned` and `solveMs {count, avgMs}`.
+- Reward is context-conditioned: human-like context earns `1 − cost·(d−base) − frictionWeight·min(1, solveMs/humanBudgetMs)` on a quick pass and 0 on abandonment; bot-like context (suspicious UA / request pressure / recent violations) earns 1 when blocked (abandoned or invalid) and 0 when the bot gets through. The bandit (`adaptive.model`: `contextual` default, `thompson` legacy) learns difficulty per subnet bucket from these outcomes.
+- Shadow bucket stats live in the shared store (`shadow:<bucket>`, `shadow:index`, 14-day TTL) so multiple workers and the agent read the same numbers; `python -m powgate sim` runs offline policy comparisons before any live adaptive enabling.
 
 ## Agent workflow
 
@@ -105,4 +112,4 @@ The request path stays deterministic code: no model call, no planning loop, no t
 
 ## Protocol parity note
 
-Cookie format, endpoints, stats JSON and audit JSONL are shared by the Python and Rust implementations. The Rust proxy implements fixed difficulty + violation escalation + shadow counters and does not include the agent CLI; run the Python agent against the same stats endpoint and audit file if you front a site with `powgate-proxy`.
+Cookie format, endpoints, stats JSON and audit JSONL are shared by the Python, Rust, PHP and edge implementations. The Rust proxy, PHP gate and edge adapter implement fixed difficulty + violation escalation + shadow counters and record `solveMs` / `gate.challenge.abandon`; the contextual bandit state, simulator and agent CLI live in the Python package — run the Python agent against the same stats endpoint and audit file when fronting a site with another runtime.

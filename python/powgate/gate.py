@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import math
 import re
 import secrets
 import time
@@ -25,8 +26,8 @@ from urllib.parse import quote
 from .audit import b64url_decode, b64url_encode, canonical_json, safe_equal
 from .challenge import pick_locale, render_challenge_page
 from .policy import (
-    apply_outcome, clamp_difficulty, empty_arms_state, normalize_adaptive,
-    normalize_arms_state, recommend_difficulty,
+    apply_outcome, clamp_difficulty, context_vector, empty_arms_state, is_suspicious_ua,
+    normalize_adaptive, normalize_arms_state, recommend_difficulty,
 )
 from .store import MemoryStore
 
@@ -263,6 +264,7 @@ class Gate:
         self._used_nonces: Dict[str, bool] = {}
         self.stats: Dict[str, Any] = {
             "allowed": 0, "challenged": 0, "passed": 0, "failed": 0, "denied": 0, "rateLimited": 0,
+            "abandoned": 0, "solveMsCount": 0, "solveMsSum": 0,
             "difficulties": {}, "shadow": {},
         }
 
@@ -468,9 +470,11 @@ class Gate:
                 return {"action": "allow", "reason": "static", "ip": ip}
 
         bucket = self.hash_id(ip_subnet(ip))
+        rate_count = 0
         if self.rate_limit:
             key = f"rl:{self.hash_id(ip)}"
             count = int(self.store.incr(key, int((self.rate_limit["windowMs"] + 999) // 1000)))
+            rate_count = count
             if count > int(self.rate_limit["limit"]):
                 self.stats["rateLimited"] += 1
                 return {"action": "rate-limit", "reason": "rate-limit", "ip": ip, "bucket": bucket}
@@ -482,27 +486,25 @@ class Gate:
             violations = 0
         arms_raw = self.store.get(f"arms:{bucket}")
         arms = normalize_arms_state(arms_raw, self.adaptive) if arms_raw else empty_arms_state(self.adaptive)
-        rec_d, rec_reason = recommend_difficulty({"hasPass": False, "violations": violations}, arms, self.adaptive, self.clock(), self.rng)
+        features = {
+            "hasPass": False,
+            "violations": violations,
+            "suspiciousUa": is_suspicious_ua(ua),
+            "pressure": bool(self.rate_limit and rate_count > int(self.rate_limit["limit"]) // 2),
+        }
+        ctx_vector = context_vector(features)
+        rec_d, rec_reason = recommend_difficulty(features, arms, self.adaptive, self.clock(), self.rng)
 
         if self.adaptive["shadow"]:
-            shadow = self.stats["shadow"]
-            if len(shadow) < 5000 or bucket in shadow:
-                prev = shadow.get(bucket) or {"count": 0, "higher": 0, "reasons": {}}
-                prev["count"] += 1
-                if rec_d > int(self.adaptive["base"]):
-                    prev["higher"] += 1
-                prev["reasons"][rec_reason] = prev["reasons"].get(rec_reason, 0) + 1
-                prev["lastRec"] = rec_d
-                prev["lastReason"] = rec_reason
-                shadow[bucket] = prev
+            self._record_shadow(bucket, rec_d, rec_reason)
             self.stats["challenged"] += 1
-            return {"action": "challenge", "reason": "shadow", "difficulty": int(self.adaptive["base"]), "ip": ip, "bucket": bucket}
+            return {"action": "challenge", "reason": "shadow", "difficulty": int(self.adaptive["base"]), "ip": ip, "bucket": bucket, "ctxVector": ctx_vector}
         if not self.adaptive["enabled"]:
             self.stats["challenged"] += 1
-            return {"action": "challenge", "reason": "baseline", "difficulty": int(self.adaptive["base"]), "ip": ip, "bucket": bucket}
+            return {"action": "challenge", "reason": "baseline", "difficulty": int(self.adaptive["base"]), "ip": ip, "bucket": bucket, "ctxVector": ctx_vector}
 
         self.stats["challenged"] += 1
-        return {"action": "challenge", "reason": rec_reason, "difficulty": rec_d, "ip": ip, "bucket": bucket}
+        return {"action": "challenge", "reason": rec_reason, "difficulty": rec_d, "ip": ip, "bucket": bucket, "ctxVector": ctx_vector}
 
     # ---------------- responses ----------------
 
@@ -511,6 +513,15 @@ class Gate:
         difficulty = clamp_difficulty(decision.get("difficulty", self.difficulty), 2, 6)
         now = self.clock()
         nonce = secrets.token_hex(12)
+        if self.adaptive["enabled"]:
+            try:
+                self.store.set(
+                    f"ctx:{nonce}",
+                    json.dumps({"x": decision.get("ctxVector") or [1.0, 0.0, 0.0, 0.0]}, separators=(",", ":")),
+                    ex=max(60, int((self.seed_ttl_ms + 999) // 1000)),
+                )
+            except Exception:
+                pass
         locale = pick_locale(req.header("accept-language")) if self.locale == "auto" else self.locale
         secure = self.is_secure_request(req)
         html = render_challenge_page(nonce, difficulty, self.verify_path, locale, self.site_name)
@@ -556,14 +567,43 @@ class Gate:
             return json_response({"error": "seed does not match network", "retry": True}, 400)
 
         counter = ""
+        solve_ms = None
+        report = None
         try:
             body = json.loads(req.body.decode("utf-8")) if req.body else {}
-            if isinstance(body, dict) and isinstance(body.get("counter"), str):
-                counter = body["counter"]
         except Exception:
-            counter = ""
+            body = {}
+        if isinstance(body, dict):
+            r = body.get("report")
+            if isinstance(r, str) and r in ("timeout", "give_up"):
+                report = r
+            if isinstance(body.get("counter"), str):
+                counter = body["counter"]
+            raw_ms = body.get("ms")
+            if isinstance(raw_ms, (int, float)) and not isinstance(raw_ms, bool):
+                try:
+                    ms = float(raw_ms)
+                    if math.isfinite(ms) and 0 <= ms <= 600000:
+                        solve_ms = int(round(ms))
+                except Exception:
+                    pass
 
-        if not verify_pow(str(seed.get("n", "")), counter, int(seed.get("d", 0))):
+        seed_d = int(seed.get("d", 0))
+        bucket = self.hash_id(ip_subnet(ip))
+        if report is not None:
+            self.stats["abandoned"] += 1
+            abandon_payload = {"ipHash": self.hash_id(ip), "difficulty": seed_d, "reason": report}
+            if solve_ms is not None:
+                abandon_payload["ms"] = solve_ms
+            self.emit("gate.challenge.abandon", abandon_payload)
+            if self.adaptive["enabled"]:
+                try:
+                    self._update_arms(bucket, seed_d, "abandoned", self._load_ctx(str(seed.get("n", ""))))
+                except Exception:
+                    pass
+            return json_response({"recorded": True}, 200)
+
+        if not verify_pow(str(seed.get("n", "")), counter, seed_d):
             self.stats["failed"] += 1
             try:
                 self.store.incr(f"viol:{self.hash_id(ip)}", self.violation_window_seconds)
@@ -571,12 +611,11 @@ class Gate:
                 pass
             if self.adaptive["enabled"]:
                 try:
-                    bucket = self.hash_id(ip_subnet(ip))
-                    self._update_arms(bucket, int(seed.get("d", 0)), False)
+                    self._update_arms(bucket, seed_d, "invalid", self._load_ctx(str(seed.get("n", ""))))
                 except Exception:
                     pass
-            self.emit("gate.verify", {"ipHash": self.hash_id(ip), "ok": False, "reason": "invalid_proof", "difficulty": int(seed.get("d", 0))})
-            return json_response({"error": "invalid proof of work", "difficulty": int(seed.get("d", 0))}, 400)
+            self.emit("gate.verify", {"ipHash": self.hash_id(ip), "ok": False, "reason": "invalid_proof", "difficulty": seed_d})
+            return json_response({"error": "invalid proof of work", "difficulty": seed_d}, 400)
 
         fresh = True
         try:
@@ -596,11 +635,16 @@ class Gate:
             return json_response({"error": "seed already used", "retry": True}, 400)
 
         self.stats["passed"] += 1
-        self.emit("gate.verify", {"ipHash": self.hash_id(ip), "ok": True, "difficulty": int(seed.get("d", 0))})
+        if solve_ms is not None:
+            self.stats["solveMsCount"] += 1
+            self.stats["solveMsSum"] += solve_ms
+        verify_payload = {"ipHash": self.hash_id(ip), "ok": True, "difficulty": seed_d}
+        if solve_ms is not None:
+            verify_payload["solveMs"] = solve_ms
+        self.emit("gate.verify", verify_payload)
         if self.adaptive["enabled"]:
             try:
-                bucket = self.hash_id(ip_subnet(ip))
-                self._update_arms(bucket, int(seed.get("d", 0)), True)
+                self._update_arms(bucket, seed_d, "passed", self._load_ctx(str(seed.get("n", ""))), solve_ms=solve_ms)
             except Exception:
                 pass
 
@@ -615,17 +659,111 @@ class Gate:
         ]
         return res
 
-    def _update_arms(self, bucket: str, difficulty: int, success: bool) -> None:
+    def _update_arms(self, bucket: str, difficulty: int, outcome: Any, ctx: Optional[List[float]] = None, solve_ms: Optional[int] = None) -> None:
         cfg = self.adaptive
         try:
             self.store.apply_outcome(
                 f"arms:{bucket}",
                 empty_arms_state(cfg),
-                lambda state: apply_outcome(normalize_arms_state(state, cfg), difficulty, success, cfg, self.clock()),
+                lambda state: apply_outcome(normalize_arms_state(state, cfg), difficulty, outcome, cfg, self.clock(), context=ctx, solve_ms=solve_ms),
                 self.arms_ttl_seconds,
             )
         except Exception:
             pass
+
+    def _load_ctx(self, nonce: str) -> List[float]:
+        try:
+            raw = self.store.get(f"ctx:{nonce}")
+            if raw:
+                obj = json.loads(raw)
+                x = obj.get("x") if isinstance(obj, dict) else None
+                if isinstance(x, list) and len(x) == 4 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in x):
+                    return [float(v) for v in x]
+        except Exception:
+            pass
+        return [1.0, 0.0, 0.0, 0.0]
+
+    def _record_shadow(self, bucket: str, rec_d: int, reason: str) -> None:
+        ttl = 14 * 24 * 60 * 60
+        try:
+            rec_raw = self.store.get(f"shadow:{bucket}")
+            rec = None
+            if rec_raw:
+                try:
+                    rec = json.loads(rec_raw)
+                except Exception:
+                    rec = None
+            if not isinstance(rec, dict):
+                rec = {"count": 0, "higher": 0, "reasons": {}}
+            rec["count"] = int(rec.get("count") or 0) + 1
+            if rec_d > int(self.adaptive["base"]):
+                rec["higher"] = int(rec.get("higher") or 0) + 1
+            reasons = rec.get("reasons") if isinstance(rec.get("reasons"), dict) else {}
+            reasons[reason] = int(reasons.get(reason) or 0) + 1
+            rec["reasons"] = reasons
+            rec["lastRec"] = rec_d
+            rec["lastReason"] = reason
+            self.store.set(f"shadow:{bucket}", json.dumps(rec, separators=(",", ":")), ex=ttl)
+            idx_raw = self.store.get("shadow:index")
+            idx = []
+            if idx_raw:
+                try:
+                    idx = json.loads(idx_raw)
+                except Exception:
+                    idx = []
+            if not isinstance(idx, list):
+                idx = []
+            if bucket not in idx:
+                if len(idx) >= 5000:
+                    return
+                idx.append(bucket)
+                self.store.set("shadow:index", json.dumps(idx, separators=(",", ":")), ex=ttl)
+            return
+        except Exception:
+            pass
+        shadow = self.stats["shadow"]
+        if len(shadow) >= 5000 and bucket not in shadow:
+            return
+        prev = shadow.get(bucket) or {"count": 0, "higher": 0, "reasons": {}}
+        prev["count"] += 1
+        if rec_d > int(self.adaptive["base"]):
+            prev["higher"] += 1
+        prev["reasons"][reason] = prev["reasons"].get(reason, 0) + 1
+        prev["lastRec"] = rec_d
+        prev["lastReason"] = reason
+        shadow[bucket] = prev
+
+    def _shadow_summary(self) -> Dict[str, Any]:
+        records = []
+        try:
+            idx_raw = self.store.get("shadow:index")
+            if idx_raw:
+                idx = json.loads(idx_raw)
+                if isinstance(idx, list):
+                    for b in idx[:5000]:
+                        raw = self.store.get(f"shadow:{b}")
+                        if raw:
+                            try:
+                                rec = json.loads(raw)
+                            except Exception:
+                                rec = None
+                            if isinstance(rec, dict):
+                                records.append(rec)
+        except Exception:
+            records = []
+        if not records and self.stats.get("shadow"):
+            records = list(self.stats["shadow"].values())
+        higher = 0
+        reasons: Dict[str, int] = {}
+        for rec in records:
+            if (rec.get("lastRec") or 0) > int(self.adaptive["base"]):
+                higher += 1
+            for k, n in (rec.get("reasons") or {}).items():
+                try:
+                    reasons[k] = reasons.get(k, 0) + int(n or 0)
+                except Exception:
+                    pass
+        return {"buckets": len(records), "higher": higher, "reasons": reasons}
 
     def handle_endpoint(self, req: Request) -> Optional[Response]:
         path = req.path or "/"
@@ -642,20 +780,19 @@ class Gate:
         return None
 
     def stats_json(self) -> Dict[str, Any]:
-        shadow_map = self.stats["shadow"]
-        shadow = {"buckets": len(shadow_map), "higher": 0, "reasons": {}}
-        for rec in shadow_map.values():
-            if (rec.get("lastRec") or 0) > int(self.adaptive["base"]):
-                shadow["higher"] += 1
-            for k, n in rec.get("reasons", {}).items():
-                shadow["reasons"][k] = shadow["reasons"].get(k, 0) + n
+        shadow = self._shadow_summary()
         mode = "shadow" if self.adaptive["shadow"] else ("adaptive" if self.adaptive["enabled"] else "fixed")
+        ms_count = int(self.stats.get("solveMsCount") or 0)
+        ms_sum = float(self.stats.get("solveMsSum") or 0)
         return {
             "allowed": self.stats["allowed"], "challenged": self.stats["challenged"],
             "passed": self.stats["passed"], "failed": self.stats["failed"],
             "denied": self.stats["denied"], "rateLimited": self.stats["rateLimited"],
+            "abandoned": int(self.stats.get("abandoned") or 0),
+            "solveMs": {"count": ms_count, "avgMs": int(round(ms_sum / ms_count)) if ms_count else 0},
             "difficulties": dict(self.stats["difficulties"]),
             "mode": mode, "baseDifficulty": int(self.adaptive["base"]),
+            "adaptiveModel": self.adaptive.get("model"),
             "policyHash": self.policy_hash, "shadow": shadow,
         }
 
@@ -677,6 +814,9 @@ class Gate:
             "# HELP powgate_rate_limited_total Requests rejected by rate limit",
             "# TYPE powgate_rate_limited_total counter",
             f"powgate_rate_limited_total {s['rateLimited']}",
+            "# HELP powgate_abandoned_total Client-reported PoW timeouts or give-ups",
+            "# TYPE powgate_abandoned_total counter",
+            f"powgate_abandoned_total {s['abandoned']}",
         ]
         for d, n in s["difficulties"].items():
             lines.append(f'powgate_challenges_by_difficulty{{difficulty="{d}"}} {n}')

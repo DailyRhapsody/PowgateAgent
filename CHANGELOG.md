@@ -4,9 +4,37 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
-## Unreleased
+## 2.2.0 — 2026-12-19
 
 - Project/repository renamed to **PowgateAgent** (was `adaptive-pow-gate`) to reflect the agent + auditable middleware identity; Python package/CLI remain `powgate`, Rust crate `powgate-proxy`, PHP class `PowgateGate`. README title/branding and stale comments updated.
+
+### P0 — learning signal loop
+- **Reward redesign (context-conditioned):** human-like context earns `1 − cost·(d−base) − frictionWeight·min(1, solveMs/humanBudgetMs)`
+  on a quick pass and 0 on abandonment; bot-like context (suspicious UA / request pressure / recent violations) earns 1 when
+  blocked (abandoned or invalid proof) and 0 when the bot gets through. New adaptive keys: `model`, `humanBudgetMs` (1500),
+  `frictionWeight` (0.3), `learnAbandons` (true); `cost`/`learnFromFailures` kept.
+- **Client friction reporting:** `solver.js` (single JS source; regenerated into edge + PHP, compiled into Rust) posts
+  `{counter, ms}` on success and `{report: "timeout"|"give_up", ms}` on timeout / retry. New audit event
+  `gate.challenge.abandon`; stats `abandoned` + `solveMs {count, avgMs}` + `powgate_abandoned_total`; a report is never counted
+  as a violation. Implemented in Python, Rust, PHP and the edge adapter (stats + audit).
+- **Shadow persistence:** shadow bucket records and index now live in the shared store (`shadow:<bucket>`, `shadow:index`,
+  14-day TTL) instead of process memory, so multi-worker `/__powgate/stats` and the agent see one consistent view; memory
+  fallback only when the store fails.
+- **Contextual linear Thompson model (default, `adaptive.model=contextual`):** per-arm Bayesian linear reward model over
+  `[1, suspiciousUa, pressure, hasViolations]` with Thompson sampling of θ and covariance; legacy `thompson` Beta model kept
+  for comparison/rollback; legacy Beta state migrates automatically. Redis store falls back to whole-state SET for contextual state.
+- Rust: fixed pre-existing `powgate_rate_limited_total` metric key lookup (`rateLimited`) and added abandon/solveMs handling.
+
+### P1 — evaluation and spread
+- **Offline simulator** `python/powgate/sim.py` + CLI `python -m powgate sim`: synthetic human-heavy/bot-heavy buckets,
+  compares `fixed4`, `fixed5`, `thompson`, `contextual`; metrics humanPassRate, humanAbandonRate, humanAvgMs, botPassRate,
+  botBlockedRate, utility. Reference run (8 buckets × 80 requests, seeds 11–13): contextual 0.664 > thompson 0.507 >
+  fixed5 0.402 > fixed4 0.093.
+- Tests: Python 36 (new test_adaptive_context.py: reward shaping, abandon/invalid learning, contextual arm learning,
+  Thompson migration, timeout report, solveMs audit, shadow persistence across workers, solver report text, simulator +
+  CLI), Rust 10 (abandon report), edge 6 (friction report + solveMs audit), PHP script updated.
+- Docs: README difficulty-policy/offline-evaluation/audit/test sections, python/README adaptive model + CLI, docs/agent.md
+  learning signals, edge/php README parity notes.
 
 ## 2.1.0 — 2026-12-19
 

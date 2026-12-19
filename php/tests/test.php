@@ -91,6 +91,17 @@ check($unauth['status'] === 200, 'stats 200 without token when adminToken unset'
 $stats = json_decode($unauth['body'], true);
 check($stats['mode'] === 'shadow' && strlen($stats['policyHash']) === 64, 'stats json');
 
+// 5b. friction report (timeout) recorded without a violation
+$r2 = $gate->decideRequest($req('GET', '/private', ['user-agent' => 'Mozilla/5.0']));
+preg_match('/window\.__POWGATE__=(\{.*?\});<\/script>/s', $r2['body'], $m2);
+$cfg2 = json_decode($m2[1], true);
+$seed2 = explode('=', explode(';', $r2['setCookies'][0])[0], 2)[1];
+$rep = $gate->handleVerify($req('POST', '/__powgate/verify', ['content-type' => 'application/json'], ['powgate_seed' => $seed2], json_encode(['report' => 'timeout', 'ms' => 4000])));
+check($rep['status'] === 200 && json_decode($rep['body'], true)['recorded'] === true, 'report recorded');
+$stats2 = json_decode($gate->handleEndpoint($req('GET', '/__powgate/stats'))['body'], true);
+check($stats2['abandoned'] === 1, 'abandoned counted');
+check(strpos(file_get_contents(__DIR__ . '/../powgate.php'), "report('timeout')") !== false, 'solver reports timeout');
+
 // 6. audit chain + tamper detection
 $audit = new PowgateAuditLog($dir . '/audit.jsonl');
 $v = $audit->verify();

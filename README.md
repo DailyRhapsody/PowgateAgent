@@ -93,12 +93,32 @@ Invalid option names or types fail at startup. **IP resolution:** the TCP peer i
 ### Difficulty policy
 
 - Fixed mode (default): every challenge uses `difficulty`.
-- Optional adaptive controller (Thompson sampling over a two-rung ladder, `base` and `base+1`): valid pass → allowed; violations ≥ `violationsToEscalate` → `max` for that IP only; otherwise Beta arms sampled per subnet bucket minus `cost` per rung with a `cooldownMs` guard. `adaptive.enabled` defaults to `false`; when you pass an `adaptive` object it defaults to `shadow: true` (records recommendations and shadow stats without changing difficulty). `learnFromFailures` defaults to `false`.
-- Rust proxy implements fixed difficulty, per-IP violation escalation and shadow counters; the Thompson promotion and the agent CLI live in Python.
+- Adaptive controller (Python): valid pass → allowed; violations ≥ `violationsToEscalate` → `max` for that IP only; otherwise per-subnet-bucket arms choose from `base`..`max` via a bandit with a `cooldownMs` guard. `adaptive.enabled` defaults to `false`; an `adaptive` object defaults to `shadow: true` (records what the policy would choose and shadow bucket stats without changing visitor difficulty).
+- **Model (`adaptive.model`)**: `contextual` (default since 2.2) — Bayesian linear Thompson sampling per arm over visitor context `[1, suspicious UA, request pressure, recent violations]`, with an exploration covariance that shrinks as outcomes arrive; `thompson` — the earlier context-free Beta arms, kept for A/B and rollback. Legacy Beta state migrates automatically.
+- **Reward (v2.2)**: site-owner value, not just "did the challenge verify". Human-like context: passed quickly = `1 − cost·(d−base) − frictionWeight·min(1, solveMs/humanBudgetMs)`; abandoned (timeout/give-up) = 0. Bot-like context: blocked (abandoned or invalid proof) = 1; got through = 0. The browser solver reports `ms` and `reason: timeout|give_up` on `/__powgate/verify`, recorded as `gate.challenge.abandon` without counting a violation. `humanBudgetMs` (1500), `frictionWeight` (0.3), `learnAbandons` (true), `learnFromFailures` (false) are tunable.
+- Shadow bucket stats are persisted in the shared store (Redis/Upstash or memory) with a 14-day TTL instead of per-process memory, so `/__powgate/stats` and the agent see one consistent view across workers and restarts.
+- Other runtimes report `solveMs` and abandonment too (Rust, PHP, edge) and keep fixed difficulty / violation escalation / shadow counters; the bandit, its state and the agent CLI live in Python.
+
+## Offline policy evaluation
+
+```bash
+python -m powgate sim --buckets 8 --requests 80 --seeds 3
+```
+
+The simulator (`python/powgate/sim.py`) runs synthetic human-heavy / bot-heavy buckets with no production traffic: humans hash at ~620 kH/s with lognormal patience, bots are JS-capable at ~45 kH/s with a 3.5 s budget and show suspicious-UA / request-pressure context. Utility = `humanPassRate − 0.5·humanAbandonRate − 0.0002·humanAvgMs − botPassRate`. Reference run (seeds 11–13):
+
+| policy | utility | human abandon | human avg ms | bot pass rate |
+|---|---|---|---|---|
+| `contextual` | **0.664** | **0.4%** | 171 | 29.6% |
+| `thompson` | 0.507 | 0.9% | 286 | 42.3% |
+| `fixed5` | 0.402 | 8.6% | 1551 | 15.9% |
+| `fixed4` | 0.093 | 0.0% | 106 | 88.6% |
+
+The contextual model keeps human friction near fixed-4 levels while blocking more bots than fixed-5-at-human-cost. The simulator is a model, not proof about your traffic — re-run it and shadow-sample before enabling `adaptive.enabled`.
 
 ## Audit log (hash-chained JSONL)
 
-Pass `auditSink=FileAuditLog("audit.jsonl")` in Python or `--audit audit.jsonl` in Rust. Events: `gate.decision`, `gate.verify`, plus agent events (`agent.proposal`, `agent.applied`, `agent.cycle`, `agent.noop`, `agent.rollback`, `agent.error`, `agent.notify_failed`).
+Pass `auditSink=FileAuditLog("audit.jsonl")` in Python or `--audit audit.jsonl` in Rust. Events: `gate.decision`, `gate.verify` (with `solveMs` when reported), `gate.challenge.abandon` (timeout/give-up friction reports), plus agent events (`agent.proposal`, `agent.applied`, `agent.cycle`, `agent.noop`, `agent.rollback`, `agent.error`, `agent.notify_failed`).
 
 Each line has `seq`, `ts`, `type`, `prev`, `hash` (SHA-256 over canonical JSON with sorted keys), `policyHash`, `ipHash` (16-hex HMAC, never the raw IP) and no query strings. Verify or detect tampering:
 
@@ -154,9 +174,9 @@ Optional model brain (`--brain openai`, `POWGATE_LLM_URL` / `POWGATE_LLM_KEY` / 
 ## Testing
 
 ```bash
-PYTHONPATH=python python3 -m unittest discover -s python/tests -v   # 25 tests
-cd rust && cargo test                                               # 9 tests
-node --test edge/test/*.test.mjs                                    # 5 tests
+PYTHONPATH=python python3 -m unittest discover -s python/tests -v   # 36 tests
+cd rust && cargo test                                               # 10 tests
+node --test edge/test/*.test.mjs                                    # 6 tests
 php php/tests/test.php                                              # 1 script, many assertions
 node tools/build_assets.mjs    # regenerate edge/solver-text.mjs + php/powgate.php from solver.js
 ```
