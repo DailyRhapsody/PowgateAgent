@@ -1179,7 +1179,7 @@ pub fn render_challenge_page(nonce: &str, difficulty: u8, verify_path: &str, loc
 }
 
 pub fn solver_source() -> &'static str {
-    include_str!("solver.js")
+    include_str!("../../python/powgate/solver.js")
 }
 
 // ---------- HTTP upstream client (http:// only; terminate TLS in front) ----------

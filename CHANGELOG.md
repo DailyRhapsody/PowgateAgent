@@ -4,6 +4,25 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 2.0.0 — 2026-12-19
+
+- **JavaScript minimized:** removed the entire Node/JavaScript server implementation (`src/`, `bin/`, JS tests,
+  Node/Next.js/Workers adapters, npm package metadata, examples). The only JavaScript left in the repository is
+  `python/powgate/solver.js` (4.8 KB), the browser-side PoW solver embedded into the challenge page; Rust compiles
+  the same file in via `include_str!`. The last Node version remains available at tag `v1.4.0`.
+- **Python is now the complete main implementation (v2.0.0):**
+  - Control-plane policy agent ported to Python (`powgate.agent`): guardrails, analysis, bounded candidates,
+    proposal/apply with hash checks, optional OpenAI-compatible brain sandboxed to candidates, audit entries.
+  - Autonomous loop ported (`powgate.autonomy`): observe -> propose -> auto-apply within strict rules -> watch ->
+    rollback, cooldown, blocked knobs, counter-reset safety, dry-run, state file, webhook notifications.
+  - CLI `python -m powgate` (also `powgate` console script): `agent inspect|propose|apply|verify|run`, `check`, `solve`.
+  - Challenge page loads the shared `solver.js` file; Python package ships it via `package_data`.
+- **Rust** crate bumped to 2.0.0; uses the shared solver file; no functional change.
+- Docs rewritten for the Python-first layout: `README.md`, `python/README.md`, `docs/agent.md`, `rust/README.md`,
+  `CONTRIBUTING.md`; CI replaced with Python (3.9/3.11/3.13) + Rust jobs.
+- Tests: Python 25 (14 previous + 11 agent/autonomy/CLI), Rust 9. Total 34; the 52 Node tests were removed together
+  with the Node implementation (still in the `v1.4.0` tag).
+
 ## 1.4.0 — 2026-12-19
 
 - Rust standalone reverse proxy (`rust/`, crate `powgate-proxy`, single stripped binary ~0.9 MB):

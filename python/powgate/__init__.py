@@ -14,8 +14,18 @@ from .gate import (
 )
 from .policy import DEFAULT_ADAPTIVE, normalize_adaptive, recommend_difficulty
 from .store import MemoryStore, RedisStore
+from .agent import (
+    ALLOWED_PATHS, GUARDRAILS_VERSION, LIMITS, analyze, apply_proposal, audit_applied,
+    audit_proposal, build_candidates, create_openai_brain, heuristic_brain, policy_hash,
+    propose, validate_change,
+)
+from .autonomy import (
+    DEFAULT_AUTONOMY, AutonomousAgent, default_agent_state, evaluate_rollback,
+    filter_auto_approvable, normalize_agent_state, normalize_autonomy,
+    observations_from_audit, prepare_autonomous_proposal, snapshot_stats,
+)
 
-__version__ = "0.1.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "Gate", "GateConfigError", "Request", "Response", "hash_gate_options",
@@ -24,4 +34,10 @@ __all__ = [
     "recommend_difficulty", "MemoryStore", "RedisStore",
     "GENESIS_HASH", "FileAuditLog", "MemoryAuditLog", "b64url_decode", "b64url_encode",
     "canonical_json", "compute_entry_hash", "verify_audit_log",
+    "ALLOWED_PATHS", "GUARDRAILS_VERSION", "LIMITS", "analyze", "apply_proposal",
+    "audit_applied", "audit_proposal", "build_candidates", "create_openai_brain",
+    "heuristic_brain", "policy_hash", "propose", "validate_change",
+    "DEFAULT_AUTONOMY", "AutonomousAgent", "default_agent_state", "evaluate_rollback",
+    "filter_auto_approvable", "normalize_agent_state", "normalize_autonomy",
+    "observations_from_audit", "prepare_autonomous_proposal", "snapshot_stats",
 ]

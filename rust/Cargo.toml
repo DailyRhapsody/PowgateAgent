@@ -1,6 +1,6 @@
 [package]
 name = "powgate-proxy"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2021"
 description = "Standalone proof-of-work gate reverse proxy (Rust port, same cookie/protocol/audit format as adaptive-pow-gate)"
 license = "MIT"

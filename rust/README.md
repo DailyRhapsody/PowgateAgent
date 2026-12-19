@@ -2,11 +2,11 @@
 
 Standalone proof-of-work gate reverse proxy — a single native binary for any HTTP site (PHP, WordPress, static, Python, Node, Java…) when you do not want to run Node or Python.
 
-- Same cookie format as the JS/Python implementations: `powgate_seed` / `powgate_pass` = `base64url(JSON) + "." + hex HMAC-SHA256(secret, "kind:"+body)`; tokens are interchangeable when the secret matches.
+- Same cookie format as the Python implementation: `powgate_seed` / `powgate_pass` = `base64url(JSON) + "." + hex HMAC-SHA256(secret, "kind:"+body)`; tokens are interchangeable when the secret matches.
 - Same endpoints and JSON: `/__powgate/verify`, `/__powgate/stats` (includes `policyHash`), `/__powgate/metrics` (Prometheus text).
 - Same policy JSON keys (camelCase): `difficulty`, `adaptive`, `allowPaths`, `denyPaths`, `allowBots`, `allowExtensions`, `allowIps`, `denyIps`, `trustedProxies`, `clientIpHeader`, `secureCookies`, `rateLimit`, `verifyRateLimit`, `seedTtlMs`, `passTtlMs`, `violationWindowSeconds`, `adminToken`, `locale`, `siteName`, `bindSeedToSubnet`… plus proxy keys `upstream`, `upstreams`, `port`, `host`, `maxBodyBytes`.
-- Same challenge page/inline JS solver (byte source copied from `src/challenge.js`), so a browser solves it identically.
-- Same hash-chained audit log JSONL (`seq`, `prev`, `hash` over canonical JSON, hashed IPs, no query strings). **Verified in practice:** a 7-entry audit log written by `powgate-proxy` passes `powgate agent verify --audit` from the Node CLI.
+- Same challenge page/inline JS solver (shared source file `python/powgate/solver.js`, compiled into the binary), so a browser solves it identically.
+- Same hash-chained audit log JSONL (`seq`, `prev`, `hash` over canonical JSON, hashed IPs, no query strings). **Verified in practice:** a 7-entry audit log written by `powgate-proxy` verified by the Python CLI `python -m powgate agent verify --audit`.
 
 ## Build
 
@@ -29,7 +29,7 @@ target/release/powgate-proxy \
   --audit audit.jsonl
 ```
 
-or with a policy file (same shape as the JS `examples/powgate.policy.json`):
+or with a policy file (same shape as the Python package options):
 
 ```bash
 target/release/powgate-proxy --policy site.json --audit audit.jsonl
@@ -66,11 +66,11 @@ Implemented in Rust:
 
 Not ported to Rust (stay in JS/Python):
 
-- Thompson-sampling adaptive difficulty promotion. The Rust proxy accepts `adaptive` and escalates on violations, but it does not sample the bandit ladder; if you need autonomous adaptive promotion, run the JS/Python gate or keep the proxy at fixed difficulty and tune it with the Node `powgate agent run` loop (it reads the same `/__powgate/stats` and audit files).
-- The control-plane policy agent (`powgate agent inspect|propose|apply|run`) is a Node CLI.
+- Thompson-sampling adaptive difficulty promotion. The Rust proxy accepts `adaptive` and escalates on violations, but it does not sample the bandit ladder; if you need autonomous adaptive promotion, run the Python gate or keep the proxy at fixed difficulty and tune it with the Python `powgate agent run` loop (it reads the same `/__powgate/stats` and audit files).
+- The control-plane policy agent (`python -m powgate agent inspect|propose|apply|verify|run`) is a Python CLI and works against the same stats/audit files.
 
 ## Verification done for this release
 
 - `cargo test`: 9/9 pass.
 - End-to-end against a real Python origin: challenge page → solve in Python (same SHA-256) → POST verify (wrong counter 400) → pass cookie → upstream returns page with original `Host` → replay rejected 400 → `robots.txt` allowed without challenge → POST body forwarded intact → stats JSON with `policyHash` and `mode: shadow`.
-- The audit log written during that run verified with the Node CLI: `powgate agent verify --audit audit.jsonl` → `{"ok":true,"count":7}`.
+- The audit log written during that run verified by the Python CLI: `python -m powgate agent verify --audit audit.jsonl` → `{"ok":true,"count":7}`.

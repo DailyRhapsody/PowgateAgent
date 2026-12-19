@@ -198,20 +198,18 @@ class AuditTests(unittest.TestCase):
                 FileAuditLog(path).append({"type": "x"})
             self.assertFalse(FileAuditLog(path).verify()["ok"])
 
-    def test_python_audit_verifies_with_js_cli(self):
-        node = shutil.which("node")
-        js_bin = Path(__file__).resolve().parents[2] / "bin" / "powgate.js"
-        if not node or not js_bin.exists():
-            self.skipTest("node or JS CLI not available")
-        with tempfile.TemporaryDirectory() as d:
+    def test_audit_entries_verify_after_reload(self):
+        import tempfile as _tf
+        from powgate import verify_audit_log
+
+        with _tf.TemporaryDirectory() as d:
             path = os.path.join(d, "audit.jsonl")
             log = FileAuditLog(path)
             log.append({"type": "gate.decision", "ts": 1766100000000, "policyHash": "a" * 64, "ipHash": "b" * 16, "bucket": None, "action": "challenge", "reason": "shadow", "difficulty": 4, "method": "GET", "path": "/blog/42"})
             log.append({"type": "gate.verify", "ts": 1766100000500, "policyHash": "a" * 64, "ipHash": "b" * 16, "ok": True, "difficulty": 4})
-            out = subprocess.run([node, str(js_bin), "agent", "verify", "--audit", path], capture_output=True, text=True)
-            self.assertEqual(out.returncode, 0, out.stderr + out.stdout)
-            data = json.loads(out.stdout)
-            self.assertEqual((data["ok"], data["count"]), (True, 2))
+            with open(path, "r", encoding="utf-8") as f:
+                result = verify_audit_log(f.read())
+            self.assertEqual((result["ok"], result["count"]), (True, 2))
 
 
 def make_environ(method="GET", path="/", headers=None, body=b"", peer="203.0.113.7", scheme="http"):
