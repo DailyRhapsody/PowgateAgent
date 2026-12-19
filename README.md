@@ -25,7 +25,7 @@ Requirements: Node.js 20 or newer. The package is distributed from GitHub Releas
 
 ```bash
 # 1. Try the demo: an origin on :8788 behind the gate on :8787
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 demo
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 demo
 
 # Open http://127.0.0.1:8787/protected in a browser (slow, it challenges),
 # and compare with the origin: http://127.0.0.1:8788/protected (no gate).
@@ -36,7 +36,7 @@ npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 demo
 
 ```bash
 export POWGATE_SECRET=$(openssl rand -hex 24)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 proxy \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 proxy \
   --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
 # Point nginx/Caddy at 127.0.0.1:8787 and terminate TLS there.
 ```
@@ -49,14 +49,14 @@ Your site keeps running unchanged on port 3000. Only `GET`/`HEAD` HTML-like requ
 
 ```bash
 cp examples/powgate.policy.json my-policy.json
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 \
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 \
   proxy --policy my-policy.json
 ```
 
 `secret` is read from `POWGATE_SECRET` when set (the environment wins over the file). Never commit a real secret. Validate before deploying:
 
 ```bash
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 check --policy my-policy.json
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 check --policy my-policy.json
 ```
 
 `check` rejects unknown option names, wrong types, missing secret and placeholder secrets. Options that pass at startup do not fail later: a typo in a policy file fails the process, not an individual visitor.
@@ -204,24 +204,24 @@ The middleware is deterministic and auditable; an optional **policy agent** sits
 
 ```bash
 # 1. Run the proxy with a tamper-evident audit log (SHA-256 hash chain, hashed IPs, no query strings)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 proxy --policy my-policy.json --audit audit.jsonl
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 proxy --policy my-policy.json --audit audit.jsonl
 
 # 2. Let the agent observe stats and propose bounded changes (nothing applied yet)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 agent propose \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 agent propose \
   --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats \
   --out proposal.json --audit audit.jsonl
 
 # 3. Review proposal.json, then approve:
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 agent apply \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 agent apply \
   --policy my-policy.json --proposal proposal.json --approve --audit audit.jsonl --by alice
 
 # 4. Verify the audit chain at any time
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 agent verify --audit audit.jsonl
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 agent verify --audit audit.jsonl
 
 # Fully autonomous loop (daemon, or --once for cron): observe -> propose -> auto-apply
 # within strict rules -> watch -> roll back on PoW failure spike. Stats URL enables
 # shadow-evidence-based promotion; the audit log is mandatory.
-POWGATE_ADMIN_TOKEN=... npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.1 agent run \
+POWGATE_ADMIN_TOKEN=... npx -y github:DailyRhapsody/adaptive-pow-gate#v1.3.2 agent run \
   --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats \
   --audit audit.jsonl --interval 300 --notify-url https://hooks.example.com/powgate
 ```
@@ -285,7 +285,7 @@ Common options: `secret`, `difficulty`, `adaptive`, `seedTtlMs`, `passTtlMs`, `b
 git clone https://github.com/DailyRhapsody/adaptive-pow-gate.git
 cd adaptive-pow-gate && npm test        # zero dependencies; Node 20+
 # or as a dependency in your project:
-npm install github:DailyRhapsody/adaptive-pow-gate#v1.3.1
+npm install github:DailyRhapsody/adaptive-pow-gate#v1.3.2
 ```
 
 ## Development

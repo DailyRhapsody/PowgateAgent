@@ -4,6 +4,11 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.3.2 — 2026-12-19
+
+- Remove remaining committed `python/powgate.egg-info/` artifacts; Python package directory now
+  contains only source, tests, examples and docs.
+
 ## 1.3.1 — 2026-12-19
 
 - Remove accidentally committed Python build artifacts (`python/build/`, `python/UNKNOWN.egg-info/`)
