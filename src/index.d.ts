@@ -138,3 +138,30 @@ export function propose(policy: unknown, observations?: unknown, opts?: { now?: 
 export function applyProposal(currentPolicy: unknown, proposal: Record<string, any>, opts?: { approve?: boolean; approvedBy?: string; now?: number }): { ok: boolean; error?: string; applied?: Array<{ path: string; from: unknown; to: unknown }>; policy?: unknown; basePolicyHash?: string; newPolicyHash?: string; approvedBy?: string; at?: number };
 export function auditProposal(audit: { append(event: unknown): unknown } | null, proposal: Record<string, any>, opts?: { by?: string; at?: number }): unknown;
 export function auditApplied(audit: { append(event: unknown): unknown } | null, result: Record<string, any>, proposal: Record<string, any> | null, opts?: { by?: string; at?: number }): unknown;
+
+// ---- autonomy ----
+export const DEFAULT_AUTONOMY: Record<string, unknown>;
+export function normalizeAutonomy(input?: Record<string, unknown>): Record<string, any>;
+export function defaultAgentState(): Record<string, any>;
+export function normalizeAgentState(raw: unknown): Record<string, any>;
+export function snapshotStats(stats: unknown): { challenged: number; passed: number; failed: number; rateLimited: number; allowed: number; denied: number } | null;
+export function observationsFromAudit(entries: Array<Record<string, unknown>>): { stats: { allowed: number; challenged: number; passed: number; failed: number; denied: number; rateLimited: number } };
+export function filterAutoApprovable(input: { proposal: Record<string, any>; state?: Record<string, any>; stats?: any; now?: number; auto?: Record<string, unknown> }): { ok: boolean; reason: string };
+export function prepareAutonomousProposal(policy: unknown, proposal: Record<string, any>, ctx?: { state?: Record<string, any>; stats?: any; now?: number; auto?: Record<string, unknown> }): { ok: boolean; reason: string; proposal?: Record<string, any>; group?: Array<Record<string, unknown>> };
+export function evaluateRollback(record: Record<string, any>, snapshot: Record<string, any> | null, auto?: Record<string, unknown>): { reason: string; metrics: Record<string, number> } | null;
+export function createAutonomousAgent(deps: {
+  loadPolicy: () => unknown | Promise<unknown>;
+  savePolicy: (policy: unknown) => void | Promise<void>;
+  audit: { append(event: Record<string, unknown>): unknown };
+  fetchObservations: () => unknown | Promise<unknown>;
+  notify?: (payload: Record<string, unknown>) => void | Promise<void>;
+  now?: () => number;
+  state?: unknown;
+  auto?: Record<string, unknown>;
+  brain?: ((input: unknown) => Promise<any>) | null;
+  brainName?: string;
+  dryRun?: boolean;
+  policyLabel?: string;
+  log?: (line: string) => void;
+}): { step(): Promise<Record<string, any>>; getState(): Record<string, any>; setState(s: unknown): void; readonly auto: Record<string, any>; sleep(ms: number): Promise<void> };
+export function runAutonomousLoop(agent: { step(): Promise<Record<string, any>> }, opts: { intervalMs: number; shouldStop?: () => boolean; onCycle?: (summary: Record<string, any>) => void; log?: (line: string) => void }): Promise<void>;

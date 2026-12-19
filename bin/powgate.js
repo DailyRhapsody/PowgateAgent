@@ -7,7 +7,7 @@
  *   powgate sim    [--difficulty 4|5]
  *   powgate check  --policy file.json
  *   powgate solve  --nonce <hex> --difficulty 4
- *   powgate agent  inspect|propose|apply|verify ...   (control-plane policy agent)
+ *   powgate agent  inspect|propose|apply|verify|run ...(control-plane policy agent; run = autonomous loop)
  */
 import * as nodeFs from 'node:fs';
 import { readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
@@ -17,6 +17,7 @@ import {
   Gate, createProxyServer, simulate, formatSimTable, solvePow,
   analyze, buildCandidates, propose, applyProposal, auditProposal, auditApplied,
   createOpenAiBrain, heuristicBrain, policyHash, FileAuditLog,
+  createAutonomousAgent, observationsFromAudit,
 } from '../src/index.js';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -252,6 +253,94 @@ async function cmdAgent(args) {
     return;
   }
 
+  if (sub === 'run') {
+    if (!args.policy) throw new Error('powgate agent run: --policy <file.json> required');
+    if (typeof args.audit !== 'string') throw new Error('powgate agent run: --audit <audit.jsonl> is required (autonomous changes must be audited)');
+    const policyPath = args.policy;
+    const audit = new FileAuditLog(args.audit, { fsModule: nodeFs });
+    audit.verify(); // refuse to run against a tampered log
+    const statePath = typeof args.state === 'string' ? args.state : `${policyPath}.agent-state.json`;
+    const readState = () => { try { return JSON.parse(readFileSync(statePath, 'utf8')); } catch { return undefined; } };
+    const writeState = (st) => {
+      const tmp = `${statePath}.tmp`;
+      writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n');
+      nodeFs.renameSync(tmp, statePath);
+    };
+    const savePolicy = (pol) => {
+      try { if (existsSync(policyPath)) nodeFs.copyFileSync(policyPath, `${policyPath}.bak`); } catch { /* backup best-effort */ }
+      const tmp = `${policyPath}.tmp`;
+      writeFileSync(tmp, JSON.stringify(pol, null, 2) + '\n');
+      nodeFs.renameSync(tmp, policyPath);
+    };
+    const statsHeaders = process.env.POWGATE_ADMIN_TOKEN ? { 'x-powgate-token': process.env.POWGATE_ADMIN_TOKEN } : {};
+    const fetchObservations = async () => {
+      if (typeof args.stats === 'string') {
+        if (/^https?:\/\//i.test(args.stats)) {
+          const r = await fetch(args.stats, { headers: statsHeaders });
+          if (!r.ok) throw new Error(`stats HTTP ${r.status}`);
+          return { stats: await r.json() };
+        }
+        return { stats: JSON.parse(readFileSync(args.stats, 'utf8')) };
+      }
+      // fall back to counters derived from the audit log (no shadow bucket data)
+      return observationsFromAudit(typeof audit.readAll === 'function' ? audit.readAll() : []);
+    };
+    let brain = null;
+    let brainName = 'heuristic';
+    if (args.brain && args.brain !== 'heuristic') {
+      if (args.brain !== 'openai') throw new Error('powgate agent run: --brain must be heuristic or openai');
+      brain = createOpenAiBrain({ url: process.env.POWGATE_LLM_URL, apiKey: process.env.POWGATE_LLM_KEY, model: process.env.POWGATE_LLM_MODEL });
+      brainName = `openai:${process.env.POWGATE_LLM_MODEL || 'default'}`;
+    }
+    const notifyUrl = typeof args['notify-url'] === 'string' ? args['notify-url'] : process.env.POWGATE_NOTIFY_URL;
+    const notify = notifyUrl ? async (payload) => {
+      const text = `[powgate ${payload.type}] ${policyPath}: ${payload.reason || (payload.changes || []).map((c) => `${c.path} ${c.from}->${c.to}`).join(', ')}`;
+      const r = await fetch(notifyUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, ...payload }) });
+      if (!r.ok) throw new Error(`notify HTTP ${r.status}`);
+    } : null;
+    const auto = {};
+    if (typeof args['min-interval'] === 'string') auto.minIntervalMs = Math.max(0, Number(args['min-interval'])) * 1000;
+    if (typeof args.watch === 'string') auto.watchMs = Math.max(0, Number(args.watch)) * 1000;
+    const agent = createAutonomousAgent({
+      loadPolicy: () => loadPolicy(policyPath),
+      savePolicy: (pol) => savePolicy(pol),
+      audit,
+      fetchObservations,
+      notify,
+      brain,
+      brainName,
+      state: readState(),
+      auto,
+      dryRun: args['dry-run'] === true,
+      policyLabel: policyPath,
+      log: (line) => console.error(`[powgate-agent] ${line}`),
+    });
+    if (args.once) {
+      const summary = await agent.step();
+      writeState(agent.getState());
+      console.log(JSON.stringify(summary, null, 2));
+      return;
+    }
+    const intervalMs = Math.max(5, Number(args.interval || 300)) * 1000;
+    console.log(`powgate agent running: policy=${policyPath} interval=${intervalMs / 1000}s dryRun=${args['dry-run'] === true} state=${statePath}`);
+    let stopping = false;
+    const stop = () => { stopping = true; };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+    while (!stopping) {
+      let summary;
+      try { summary = await agent.step(); } catch (err) { summary = { status: 'error', error: String(err?.message || err) }; }
+      writeState(agent.getState());
+      console.log(JSON.stringify({ at: new Date().toISOString(), ...summary }));
+      if (stopping) break;
+      const until = Date.now() + intervalMs;
+      while (Date.now() < until && !stopping) {
+        await new Promise((r) => setTimeout(r, Math.min(5000, Math.max(100, until - Date.now()))));
+      }
+    }
+    return;
+  }
+
   if (sub === 'verify') {
     if (!args.audit) throw new Error('powgate agent verify: --audit <audit.jsonl> required');
     if (!existsSync(args.audit)) throw new Error(`powgate agent verify: ${args.audit} does not exist`);
@@ -280,7 +369,15 @@ Usage:
       writes a .bak backup, then replaces the policy file and appends an audit entry.
 
   powgate agent verify --audit audit.jsonl
-      Verify the SHA-256 hash chain of an audit log (exit 1 on the first bad entry).`);
+      Verify the SHA-256 hash chain of an audit log (exit 1 on the first bad entry).
+
+  powgate agent run --policy file.json --audit audit.jsonl [--stats <file|url>]
+                    [--state state.json] [--interval 300] [--once] [--dry-run]
+                    [--min-interval 1800] [--watch 3600]
+                    [--notify-url https://...] [--brain heuristic|openai]
+      Fully autonomous loop: observe -> propose -> auto-approve (strict evidence rules)
+      -> apply -> watch -> rollback on degradation. Requires --audit. --once runs one
+      cycle (for cron/systemd timers). --dry-run never writes the policy.`);
 }
 
 // Resolve symlinks: npm/npx invoke the CLI through node_modules/.bin/powgate,
@@ -312,7 +409,7 @@ Usage:
   powgate sim    [--difficulty 4|5]                    Offline policy simulation table
   powgate check  --policy file.json                    Validate a policy file
   powgate solve  --nonce <hex> --difficulty <n>        Solve a PoW locally (testing)
-  powgate agent  inspect|propose|apply|verify          Control-plane policy agent + audit chain
+  powgate agent  inspect|propose|apply|verify|run      Control-plane policy agent + audit chain (+ autonomous loop)
 
 Run 'powgate agent' for the agent workflow.`);
     }

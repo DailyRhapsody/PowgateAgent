@@ -34,3 +34,8 @@ export {
   heuristicBrain, createOpenAiBrain, propose, applyProposal,
   auditProposal, auditApplied,
 } from './agent.js';
+export {
+  DEFAULT_AUTONOMY, normalizeAutonomy, defaultAgentState, normalizeAgentState,
+  snapshotStats, observationsFromAudit, filterAutoApprovable, evaluateRollback,
+  createAutonomousAgent, runAutonomousLoop, prepareAutonomousProposal,
+} from './autonomy.js';

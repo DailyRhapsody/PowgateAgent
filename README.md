@@ -25,7 +25,7 @@ Requirements: Node.js 20 or newer. The package is distributed from GitHub Releas
 
 ```bash
 # 1. Try the demo: an origin on :8788 behind the gate on :8787
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 demo
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 demo
 
 # Open http://127.0.0.1:8787/protected in a browser (slow, it challenges),
 # and compare with the origin: http://127.0.0.1:8788/protected (no gate).
@@ -36,7 +36,7 @@ npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 demo
 
 ```bash
 export POWGATE_SECRET=$(openssl rand -hex 24)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 proxy \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 proxy \
   --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
 # Point nginx/Caddy at 127.0.0.1:8787 and terminate TLS there.
 ```
@@ -49,14 +49,14 @@ Your site keeps running unchanged on port 3000. Only `GET`/`HEAD` HTML-like requ
 
 ```bash
 cp examples/powgate.policy.json my-policy.json
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 \
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 \
   proxy --policy my-policy.json
 ```
 
 `secret` is read from `POWGATE_SECRET` when set (the environment wins over the file). Never commit a real secret. Validate before deploying:
 
 ```bash
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 check --policy my-policy.json
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 check --policy my-policy.json
 ```
 
 `check` rejects unknown option names, wrong types, missing secret and placeholder secrets. Options that pass at startup do not fail later: a typo in a policy file fails the process, not an individual visitor.
@@ -177,22 +177,31 @@ The middleware is deterministic and auditable; an optional **policy agent** sits
 
 ```bash
 # 1. Run the proxy with a tamper-evident audit log (SHA-256 hash chain, hashed IPs, no query strings)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 proxy --policy my-policy.json --audit audit.jsonl
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 proxy --policy my-policy.json --audit audit.jsonl
 
 # 2. Let the agent observe stats and propose bounded changes (nothing applied yet)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 agent propose \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 agent propose \
   --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats \
   --out proposal.json --audit audit.jsonl
 
 # 3. Review proposal.json, then approve:
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 agent apply \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 agent apply \
   --policy my-policy.json --proposal proposal.json --approve --audit audit.jsonl --by alice
 
 # 4. Verify the audit chain at any time
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.1.0 agent verify --audit audit.jsonl
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 agent verify --audit audit.jsonl
+
+# Fully autonomous loop (daemon, or --once for cron): observe -> propose -> auto-apply
+# within strict rules -> watch -> roll back on PoW failure spike. Stats URL enables
+# shadow-evidence-based promotion; the audit log is mandatory.
+POWGATE_ADMIN_TOKEN=... npx -y github:DailyRhapsody/adaptive-pow-gate#v1.2.0 agent run \
+  --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats \
+  --audit audit.jsonl --interval 300 --notify-url https://hooks.example.com/powgate
 ```
 
 What the agent can change: `adaptive.enabled`, `adaptive.shadow`, `adaptive.violationsToEscalate`, `adaptive.cooldownMs`, `adaptive.cost`, `rateLimit.limit`, `verifyRateLimit.limit` — within hard bounds and evidence thresholds. It can never edit `difficulty`, IP/path allow/deny lists, `trustedProxies`, `secret` or `adminToken`. `apply` requires `--approve`, refuses stale proposals (policy hash changed), recomputes the policy from disk instead of trusting the proposal file, writes a `.bak` backup and appends an `agent.applied` audit entry. `adaptive.enabled` is only proposed after shadow data shows at least 10 buckets with at least 3 buckets recommended above base.
+
+Autonomous mode (`agent run`, see [docs/agent.md](docs/agent.md#autonomous-mode-powgate-agent-run)) auto-applies only four narrow actions under stricter evidence: shadow bootstrap (observe-only), shadow→adaptive promotion (≥20 buckets, ≥5 flagged), rate-limit raise (≥30 rejections, ≥10% pressure), escalation threshold +1 (≥100 failures, ≥20% failure share). One action per cycle, 30-minute cooldown, 1-hour watch window, automatic rollback on a ≥20-failure / ≥25%-failure-ratio spike, 6-hour block on the rolled-back knob, webhook notifications, and atomically written state. Every cycle is appended to the hash-chained audit log (`agent.cycle`, `agent.noop`, `agent.applied`, `agent.rollback`).
 
 Optional OpenAI-compatible brain (`--brain openai`, `POWGATE_LLM_URL` / `POWGATE_LLM_KEY` / `POWGATE_LLM_MODEL`) can only pick from the deterministic candidate list and write a rationale; values stay heuristic and are re-validated at apply time, and failures fall back to heuristics with `brainError` recorded.
 
@@ -207,7 +216,9 @@ Optional OpenAI-compatible brain (`--brain openai`, `POWGATE_LLM_URL` / `POWGATE
 | `gate.decision` | `ts`, `policyHash`, `ipHash`, `bucket`, `action`, `reason`, `difficulty`, `method`, `path`, `seq`, `prev`, `hash` |
 | `gate.verify` | `ts`, `policyHash`, `ipHash`, `ok`, `reason` (failure), `difficulty`, `seq`, `prev`, `hash` |
 | `agent.proposal` | `by`, `proposalId`, `basePolicyHash`, `newPolicyHash`, `changes[]`, `rationale`, `brain` |
-| `agent.applied` | `by`, `proposalId`, `basePolicyHash`, `newPolicyHash`, `changes[]`, `rationale` |
+| `agent.applied` | `by`, `proposalId`, `basePolicyHash`, `newPolicyHash`, `changes[]`, `rationale`, `autonomous` |
+| `agent.rollback` | `by`, `proposalId`, `changes[]` (restored), `reason`, `metrics`, `dryRun` |
+| `agent.cycle` / `agent.noop` | `by`, `status`/`reason`, `proposalId`, `stats` snapshot |
 
 ## CLI
 
@@ -218,7 +229,7 @@ powgate proxy  --upstream <url> [--port 8787] [--audit file]    Reverse proxy in
 powgate sim    [--difficulty 4|5]                    Offline policy simulation table
 powgate check  --policy file.json                    Validate a policy file
 powgate solve  --nonce <hex> --difficulty <n>        Solve a PoW locally (testing)
-powgate agent  inspect|propose|apply|verify          Control-plane policy agent + audit chain
+powgate agent  inspect|propose|apply|verify|run      Control-plane policy agent + audit chain (+ autonomous loop)
 ```
 
 Environment: `POWGATE_SECRET` (required for proxy/check unless set in the policy file; generated automatically for `demo`). `powgate proxy` listens on `127.0.0.1` by default; expose it only through your TLS-terminating proxy.
@@ -247,7 +258,7 @@ Common options: `secret`, `difficulty`, `adaptive`, `seedTtlMs`, `passTtlMs`, `b
 git clone https://github.com/DailyRhapsody/adaptive-pow-gate.git
 cd adaptive-pow-gate && npm test        # zero dependencies; Node 20+
 # or as a dependency in your project:
-npm install github:DailyRhapsody/adaptive-pow-gate#v1.1.0
+npm install github:DailyRhapsody/adaptive-pow-gate#v1.2.0
 ```
 
 ## Development

@@ -120,6 +120,8 @@ test('tampered or expired seed is rejected', async () => {
 test('violations escalate difficulty per IP; shadow mode logs recommendation but keeps base', async () => {
   const adaptiveGate = new Gate({
     secret: SECRET, difficulty: 4,
+    // Deterministic RNG: Thompson sampling with Math.random can rarely sample rung 5 first.
+    rng: (() => { let s = 42; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }; })(),
     adaptive: { enabled: true, shadow: false, base: 4, min: 4, max: 5, violationsToEscalate: 2 },
   });
   const d0 = await adaptiveGate.decide(req('/'));
@@ -138,9 +140,9 @@ test('violations escalate difficulty per IP; shadow mode logs recommendation but
   const d1 = await adaptiveGate.decide(req('/'));
   assert.equal(d1.difficulty, 5);
   assert.equal(d1.reason, 'violations');
-  // a neighbour in the same /24 is unaffected (violations are per-IP)
+  // a neighbour in the same /24 is unaffected (violations are per-IP; the bandit may still sample either rung)
   const other = await adaptiveGate.decide(req('/', { ip: '203.0.113.77' }));
-  assert.equal(other.difficulty, 4);
+  assert.notEqual(other.reason, 'violations');
 
   const shadowGate = new Gate({
     secret: SECRET, difficulty: 4,

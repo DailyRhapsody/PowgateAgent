@@ -3,7 +3,7 @@
 `adaptive-pow-gate` is two things:
 
 1. **Auditable middleware** on the request path — deterministic, millisecond-scale, no model calls. Before this release it already emitted counters; now every policy decision can also be written to a tamper-evident audit log.
-2. **A control-plane policy agent** — an optional, low-frequency process that reads stats/shadow data, proposes bounded changes to a policy file, and applies them only after explicit human approval. It never sits in the request path and can never edit secrets, IP lists, paths or difficulty.
+2. **A control-plane policy agent** — an optional, low-frequency process that reads stats/shadow data, proposes bounded changes to a policy file, and applies them either after explicit human approval (`agent apply --approve`) or fully autonomously within strict evidence rules (`agent run`). It never sits in the request path and can never edit secrets, IP lists, paths or difficulty.
 
 ## Auditable middleware
 
@@ -88,11 +88,68 @@ powgate agent propose --policy my-policy.json --stats stats.json --out proposal.
 
 The model only receives findings, candidates, a policy summary (difficulty/adaptive) and the stats JSON. It can return `{"selectedPaths": [...], "rationale": "..."}`. Paths outside the deterministic candidate list are ignored, values are never taken from the model, and the result is re-validated at apply time. If the call fails or times out, the heuristic proposal is used and `brainError` is recorded in the proposal. This keeps the blast radius of a bad or prompt-injected model completion to "skip or keep some already-bounded changes", and every proposal is auditable.
 
+## Autonomous mode (`powgate agent run`)
+
+For hands-off operation the agent can run a continuous observe → propose → apply → watch loop, or one cycle per invocation (`--once`) from cron/systemd. It is still bounded by the same whitelist and bounds in `AGENT_GUARDRAILS`; the only difference from human mode is that a **narrow, deterministic subset** of proposals can be auto-applied without `--approve`.
+
+```bash
+# Daemon: every 5 minutes, stats from the running gate, audit log mandatory
+POWGATE_ADMIN_TOKEN=... npx powgate agent run --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats --audit audit.jsonl --interval 300
+
+# Or one cycle per cron tick:
+powgate agent run --policy my-policy.json --stats http://127.0.0.1:8787/__powgate/stats --audit audit.jsonl --once
+
+# Dry run (proposes + audits, never writes the policy)
+powgate agent run ... --once --dry-run
+
+# Notifications (any webhook that accepts JSON POST; body includes a human-readable `text`)
+powgate agent run ... --notify-url https://hooks.example.com/powgate
+```
+
+Options: `--interval <sec>` (default 300), `--once`, `--dry-run`, `--state <file>` (default `<policy>.agent-state.json`), `--min-interval <sec>` (default 1800), `--watch <sec>` (default 3600), `--notify-url`, `--brain openai`. `--stats` accepts a file or URL; the token, when configured on the gate, comes from `POWGATE_ADMIN_TOKEN`. Without `--stats`, counters are derived from the audit log (shadow bucket data is unavailable that way, so promotion to active adaptive needs a stats URL or file).
+
+### What can be auto-applied
+
+| Action | Auto-approval rule |
+|---|---|
+| `adaptive.shadow: false → true` | always (observe-only bootstrap; no visitor difficulty changes) |
+| `adaptive.enabled: false → true` + `adaptive.shadow: true → false` | shadow evidence at least **20 buckets** and at least **5 buckets** recommended above base (stricter than the human proposal threshold of 10 / 3) |
+| `rateLimit.limit` raise (×1.5) | at least **30 rejections** and rejections ≥ **10%** of gated requests; never lowers the limit; disabled (`false`) rate limits are not auto-enabled |
+| `adaptive.violationsToEscalate` +1 | at least **100 PoW failures** and failure ratio ≥ **20%**; never lowers |
+
+Anything else (`difficulty`, IP/path lists, proxies, secrets, tokens, `verifyRateLimit`, `cooldownMs`, `cost`, lowering limits, multi-knob combinations) is never auto-applied. One logical action per cycle at most: the loop picks the first eligible group in priority order promotion → shadow bootstrap → rate-limit raise → escalation tuning, recomputes the trimmed proposal from disk, and refuses further changes for `--min-interval` seconds (default 30 min).
+
+### Watch and automatic rollback
+
+After each apply the loop records a watch entry (`baseline` counters, `watchUntil = now + watchMs`, default 1 h) in the state file. On every later cycle, before proposing anything:
+
+- Counter deltas are compared with the baseline. If **+20 or more PoW failures** and the failure share of verifications since the baseline is **≥ 25%**, the change is rolled back automatically (policy file restored to the previous value of the changed knob, `.bak` updated, an `agent.rollback` audit entry appended with reason and metrics, webhook notified).
+- The rolled-back knob is then blocked for **6 hours** (`rollbackBlockMs`) to avoid flapping; other knobs remain eligible after the normal cooldown.
+- Counter resets (new deployment or stats cleared) never trigger a rollback.
+- Records expire after the watch window without action and are marked `watch-expired` in the state history.
+
+### State and audit
+
+- State file: `{version, lastCycleAt, lastAppliedAt, totalCycles, totalApplied, applied[], blocked{}, history[]}` written atomically (`.tmp` + rename) after every cycle; delete it to reset the agent's memory. Policy writes are atomic and keep a `.bak` copy.
+- Every cycle appends an `agent.cycle` audit entry (`status`: `applied` / `noop` / `rollback-failed` / `apply-failed` / `dry-run` / `rollback-dry-run`, plus reason, proposal id, stats snapshot). Applied changes also append `agent.proposal` + `agent.applied` (`by: "agent:autonomy"`, `autonomous: true`); rollbacks append `agent.rollback`. Audit append failures are logged and never stop the loop. The agent refuses to start if the audit file fails hash-chain verification.
+- The gate reads the policy file it was given; rewritten policies take effect on the next gate restart or redeploy (use your process manager to reload, or point the agent's `--policy` at whatever file your reload mechanism watches).
+
+### Notifications and failures
+
+`--notify-url` (or `POWGATE_NOTIFY_URL`) receives a JSON `POST` for `applied` and `rollback` events: `{source:"powgate-agent", type, policy, at, changes, basePolicyHash, newPolicyHash, rationale|reason, text}`. Delivery failures are logged and recorded as `agent.notify_failed`, never retried in a blocking way and never fatal to a cycle. LLM brain failures fall back to heuristics with `brainError` as in human mode.
+
+### Recommended rollout
+
+1. Run `--dry-run` for a few cycles and read the audit log.
+2. Run live with `--stats` pointing at `/__powgate/stats`; the first cycle normally applies the shadow bootstrap.
+3. Leave it observing until shadow buckets reach the 20 / 5 threshold before promotion becomes possible.
+4. Treat the audit log + `powgate agent verify --audit` as the source of truth for every autonomous decision.
+
 ## What is intentionally *not* an agent
 
 The request path stays deterministic code: no model call, no planning loop, no tool use per request. Reasons: latency budget (~ms vs seconds), attacker-controlled input on every request (prompt-injection surface), reproducibility for incident review, cost, and the fact that a two-rung difficulty choice is solved by statistics. The agent lives beside the middleware, not inside it.
 
 ## Roadmap
 
-- Per-site policy bundles, signed approvals (two-person review), and shipping audit entries to a remote sink.
+- Per-site policy bundles, signed approvals for human mode, shipping audit entries to a remote sink, and process-manager reload hooks after autonomous applies.
 - Polyglot ports that keep the same policy/audit wire format: Python middleware for Django/Flask/FastAPI, Rust standalone proxy.

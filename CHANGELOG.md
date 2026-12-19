@@ -4,6 +4,28 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.2.0 — 2026-12-19
+
+- Fully autonomous mode: `powgate agent run` (daemon `--interval` or `--once` for cron/systemd)
+  with observe -> propose -> auto-approve -> apply -> watch -> rollback loop.
+- Strict autonomous rules: only observe-only shadow bootstrap, shadow->adaptive promotion
+  (>=20 shadow buckets and >=5 flagged; stricter than human proposals), rateLimit raise
+  (>=30 rejections and >=10% pressure, never lowers), violationsToEscalate +1
+  (>=100 failures and >=20% failure share). One logical action per cycle in priority order;
+  trimmed proposals are recomputed from disk; cooldown `--min-interval` (default 1800s).
+- Watch + automatic rollback: baseline counters recorded per apply; >=20 additional PoW
+  failures and >=25% failure share since baseline restores the previous knob value,
+  appends `agent.rollback`, blocks that knob for 6h, notifies; counter resets never trigger.
+- Atomic policy/state writes, `.bak` backups, state file `<policy>.agent-state.json`.
+- Webhook notifications (`--notify-url` / `POWGATE_NOTIFY_URL`) for applied/rollback with
+  failure auditing (`agent.notify_failed`); OpenAI brain optional with heuristic fallback.
+- Audit: `agent.cycle`, `agent.noop`, `agent.applied` (`autonomous: true`), `agent.rollback`,
+  `agent.error`; agent refuses to start on a tampered audit log; stats URL token via
+  `POWGATE_ADMIN_TOKEN`; audit-derived counters fallback when `--stats` is omitted.
+- 9 new tests (52 total): rule selection/priority, cooldowns, blocked knobs, rollout and
+  rollback paths, counter-reset safety, dry-run, CLI `agent run --once` end-to-end.
+- Docs: docs/agent.md autonomous section, README; TS declarations for autonomy API.
+
 ## 1.1.0 — 2026-12-19
 
 - Control-plane policy agent (`powgate agent inspect|propose|apply|verify`): reads stats/shadow data,
