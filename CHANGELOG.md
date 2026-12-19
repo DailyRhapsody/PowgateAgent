@@ -4,6 +4,24 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.3.0 — 2026-12-19
+
+- Python middleware port (`python/powgate`, stdlib only, Python 3.9+):
+  - `powgate.wsgi.PowGateWSGI` (any WSGI app; `powgate.flask.init_app` helper for Flask)
+  - `powgate.asgi.PowGateASGI` (FastAPI / Starlette `app.add_middleware(...)`, verified with a real TestClient roundtrip)
+  - `powgate.django_middleware.PowGateMiddleware` (answers gate endpoints itself; configured via `POWGATE_SECRET` / `POWGATE_CONFIG`)
+- Same protocol as JS: `powgate_seed` / `powgate_pass` cookie format and HMAC signing (tokens interchangeable between runtimes),
+  same option names/defaults, challenge page and inline JS solver, `/__powgate/*` endpoints, stats JSON shape.
+- Implemented in Python: fixed + adaptive difficulty (Thompson sampling, shadow, violation escalation), subnet/seed/pass
+  binding, one-time seed nonce with in-process fallback, IPv4/IPv6 CIDR incl. `::ffff:` mapped addresses, rate limits,
+  trusted proxies / client-ip header resolution, secure cookies, stats + Prometheus metrics, MemoryStore and RedisStore
+  (Upstash REST with INCR/ARM Lua), hash-chained `MemoryAuditLog` / `FileAuditLog`.
+- Cross-language audit compatibility: a Python-written audit log verifies with `powgate agent verify --audit` (covered by test),
+  and a JS-issued token verifies in Python.
+- Python docs/examples (`python/README.md`, Flask and FastAPI examples) and 14 unittest cases
+  (token/IP/flow/audit/WSGI/ASGI/FastAPI; Django import check).
+- GitHub language bar now includes Python, since the repository contains a Python package in addition to the JS core.
+
 ## 1.2.0 — 2026-12-19
 
 - Fully autonomous mode: `powgate agent run` (daemon `--interval` or `--once` for cron/systemd)
