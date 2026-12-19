@@ -1,0 +1,22 @@
+[package]
+name = "powgate-proxy"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone proof-of-work gate reverse proxy (Rust port, same cookie/protocol/audit format as adaptive-pow-gate)"
+license = "MIT"
+
+[[bin]]
+name = "powgate-proxy"
+path = "src/main.rs"
+
+[dependencies]
+tiny_http = "0.12"
+sha2 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = true

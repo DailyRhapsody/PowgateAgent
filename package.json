@@ -1,6 +1,6 @@
 {
   "name": "adaptive-pow-gate",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "Drop-in proof-of-work bot gate for any website: auditable middleware, control-plane policy agent, adaptive difficulty, zero dependencies, reverse-proxy and framework adapters.",
   "type": "module",
   "license": "MIT",
@@ -37,7 +37,8 @@
     "SECURITY.md",
     "docs",
     "examples",
-    "python"
+    "python",
+    "rust"
   ],
   "engines": {
     "node": ">=20"

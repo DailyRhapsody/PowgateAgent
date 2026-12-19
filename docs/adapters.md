@@ -167,7 +167,7 @@ export default {
 };
 ```
 
-`wrap(app)` preserves all trailing arguments (`request, env, ctx`). To deploy the example from this repo, create your own Worker project, add `"adaptive-pow-gate": "github:DailyRhapsody/adaptive-pow-gate#v1.3.2"` to its `package.json`, install, then `wrangler deploy` (needs a `wrangler.toml` with `name` and `compatibility_date`).
+`wrap(app)` preserves all trailing arguments (`request, env, ctx`). To deploy the example from this repo, create your own Worker project, add `"adaptive-pow-gate": "github:DailyRhapsody/adaptive-pow-gate#v1.4.0"` to its `package.json`, install, then `wrangler deploy` (needs a `wrangler.toml` with `name` and `compatibility_date`).
 
 ## 7. Docker
 

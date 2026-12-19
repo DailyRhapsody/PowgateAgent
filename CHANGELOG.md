@@ -4,6 +4,21 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.4.0 — 2026-12-19
+
+- Rust standalone reverse proxy (`rust/`, crate `powgate-proxy`, single stripped binary ~0.9 MB):
+  - `--upstream http://...`, `--policy file.json`, `--audit audit.jsonl`, `--port`, `--host`; env `POWGATE_SECRET` wins.
+  - Same cookie/HMAC wire format, policy option names, challenge page/inline solver, `/__powgate/*` endpoints,
+    stats JSON (`policyHash`, `mode`, shadow counters) and Prometheus metrics.
+  - Preserves visitor `Host` for the upstream, forwards bodies untouched, rewrites absolute upstream `Location`,
+    IPv4/IPv6 CIDR incl. `::ffff:` mapped, trusted proxies / `clientIpHeader`, secure cookies, rate limits,
+    one-time seed nonce, per-IP violation escalation, hash-chained audit log (verifies with JS `powgate agent verify`).
+  - Upstreams are plain `http://` (terminate TLS at nginx/Caddy in front), documented.
+  - Scope note: Thompson-sampling adaptive promotion and the `powgate agent` CLI remain in Node/Python.
+  - 9 Rust unit tests; end-to-end run against a real Python origin (challenge → solve → verify → pass → forward →
+    replay rejected → robots allowed → POST intact → stats) and a 7-entry audit log verified by the Node CLI.
+- Docs: `rust/README.md`, root README Rust section/table, `.gitignore` `target/`.
+
 ## 1.3.2 — 2026-12-19
 
 - Remove remaining committed `python/powgate.egg-info/` artifacts; Python package directory now
