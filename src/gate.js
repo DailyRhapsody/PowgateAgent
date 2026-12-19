@@ -4,7 +4,8 @@
  * Node 20+, Cloudflare Workers, Deno, Bun and edge runtimes.
  */
 
-import { verifyPow } from './sha256.js';
+import { verifyPow, sha256Hex } from './sha256.js';
+import { canonicalJson } from './audit.js';
 import {
   applyOutcome, clampDifficulty, emptyArmsState, normalizeAdaptive,
   normalizeArmsState, recommendDifficulty,
@@ -39,7 +40,7 @@ export const ALLOWED_OPTIONS = new Set([
   'allowPaths', 'denyPaths', 'allowBots', 'allowExtensions', 'allowIps', 'denyIps',
   'rateLimit', 'verifyRateLimit', 'violationWindowSeconds', 'armsTtlSeconds',
   'locale', 'siteName', 'clock', 'rng', 'ipResolver', 'trustedProxies',
-  'clientIpHeader', 'secureCookies',
+  'clientIpHeader', 'secureCookies', 'auditSink',
 ]);
 
 const enc = new TextEncoder();
@@ -231,6 +232,9 @@ export function validateGateOptions(options) {
     if (Array.isArray(options[key]) && options[key].some((p) => typeof p !== 'string')) errors.push(`${key} entries must be strings`);
   }
   if (options.secureCookies !== undefined && !['auto', true, false].includes(options.secureCookies)) errors.push('secureCookies must be true, false or "auto"');
+  if (options.auditSink !== undefined && typeof options.auditSink !== 'function' && !(typeof options.auditSink === 'object' && options.auditSink !== null && typeof options.auditSink.append === 'function')) {
+    errors.push('auditSink must be a function or an object with append(event)');
+  }
   return errors;
 }
 
@@ -281,6 +285,8 @@ export class Gate {
     this.clock = options.clock ?? (() => Date.now());
     this.rng = options.rng ?? Math.random;
     this.ipResolver = options.ipResolver ?? null;
+    this.auditSink = options.auditSink ?? null;
+    this.policyHash = hashGateOptions(options);
 
     this._usedNonces = new Set(); // store-outage fallback for one-time seeds (per instance)
     this.stats = {
@@ -374,7 +380,30 @@ export class Gate {
     return true;
   }
 
+  emit(type, payload) {
+    if (!this.auditSink) return;
+    try {
+      const event = { ts: this.clock(), type, policyHash: this.policyHash, ...payload };
+      if (typeof this.auditSink === 'function') this.auditSink(event);
+      else this.auditSink.append(event);
+    } catch { /* audit failures must never break a request */ }
+  }
+
   async decide(request) {
+    const decision = await this._decide(request);
+    this.emit('gate.decision', {
+      ipHash: decision.ip ? await this.hashId(decision.ip) : null,
+      bucket: decision.bucket ?? null,
+      action: decision.action,
+      reason: decision.reason,
+      difficulty: decision.difficulty ?? null,
+      method: (request.method || 'GET').toUpperCase(),
+      path: (() => { try { return new URL(request.url, 'http://powgate.local').pathname; } catch { return ''; } })(),
+    });
+    return decision;
+  }
+
+  async _decide(request) {
     const url = new URL(request.url, 'http://powgate.local');
     const pathname = url.pathname;
     const method = (request.method || 'GET').toUpperCase();
@@ -478,6 +507,7 @@ export class Gate {
         const key = `vrl:${await this.hashId(ip)}`;
         const count = await this.store.incr(key, Math.ceil(this.verifyRateLimit.windowMs / 1000));
         if (count > this.verifyRateLimit.limit) {
+          this.emit('gate.verify', { ipHash: await this.hashId(ip), ok: false, reason: 'rate_limited' });
           return json({ error: 'too many attempts' }, 429, { 'retry-after': String(Math.ceil(this.verifyRateLimit.windowMs / 1000)) });
         }
       } catch { /* store outage must not block verification */ }
@@ -485,7 +515,10 @@ export class Gate {
 
     const cookies = parseCookies(request.headers.get('cookie'));
     const seed = await this.verifyToken('seed', cookies[this.seedCookie]);
-    if (!seed) return json({ error: 'seed invalid or expired', retry: true }, 400);
+    if (!seed) {
+      this.emit('gate.verify', { ipHash: await this.hashId(ip), ok: false, reason: 'seed_invalid' });
+      return json({ error: 'seed invalid or expired', retry: true }, 400);
+    }
     if (this.bindSeedToSubnet && seed.b && seed.b !== (await this.hashId(ipSubnet(ip)))) {
       return json({ error: 'seed does not match network', retry: true }, 400);
     }
@@ -506,6 +539,7 @@ export class Gate {
           await this.updateArms(bucket, seed.d, false);
         } catch { /* ignore */ }
       }
+      this.emit('gate.verify', { ipHash: await this.hashId(ip), ok: false, reason: 'invalid_proof', difficulty: seed.d });
       return json({ error: 'invalid proof of work', difficulty: seed.d }, 400);
     }
 
@@ -525,9 +559,13 @@ export class Gate {
         }
       }
     }
-    if (!fresh) return json({ error: 'seed already used', retry: true }, 400);
+    if (!fresh) {
+      this.emit('gate.verify', { ipHash: await this.hashId(ip), ok: false, reason: 'replay' });
+      return json({ error: 'seed already used', retry: true }, 400);
+    }
 
     this.stats.passed += 1;
+    this.emit('gate.verify', { ipHash: await this.hashId(ip), ok: true, difficulty: seed.d });
     if (this.adaptive.enabled) {
       try {
         const bucket = await this.hashId(ipSubnet(ip));
@@ -586,6 +624,7 @@ export class Gate {
       difficulties: this.stats.difficulties,
       mode,
       baseDifficulty: this.adaptive.base,
+      policyHash: this.policyHash,
       shadow,
     };
   }
@@ -617,6 +656,26 @@ export class Gate {
       headers: { 'content-type': 'text/plain; version=0.0.4; charset=utf-8', 'cache-control': 'no-store' },
     });
   }
+}
+
+export function hashGateOptions(options) {
+  const stable = {};
+  const skip = new Set(['store', 'auditSink', 'clock', 'rng', 'ipResolver']);
+  let o = options;
+  if (o && typeof o === 'object') {
+    // Accept a Gate instance-like object too: fall back to the empty policy hash.
+    for (const k of [...ALLOWED_OPTIONS].sort()) {
+      if (skip.has(k) || !(k in o)) continue;
+      let v = o[k];
+      if (v instanceof RegExp) v = { regex: v.source, flags: v.flags };
+      else if (Array.isArray(v)) v = v.map((x) => (x instanceof RegExp ? { regex: x.source, flags: x.flags } : x));
+      if (typeof v === 'function') continue;
+      stable[k] = v;
+    }
+  } else {
+    o = {};
+  }
+  return sha256Hex(canonicalJson(stable));
 }
 
 export function json(obj, status = 200, headers = {}) {

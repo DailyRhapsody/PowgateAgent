@@ -1,7 +1,7 @@
 // Cloudflare Worker template (ES modules). This file is a reference template, not a
 // deployable project on its own. To deploy:
 //   1. create a Worker project:  npm create cloudflare@latest my-powgate && cd my-powgate
-//   2. add the dependency:       npm install github:DailyRhapsody/adaptive-pow-gate#v1.0.1
+//   2. add the dependency:       npm install github:DailyRhapsody/adaptive-pow-gate#v1.1.0
 //   3. paste this module as src/index.js (with a wrangler.toml containing name +
 //      compatibility_date), then:  npx wrangler secret put POWGATE_SECRET
 //   4. npx wrangler deploy

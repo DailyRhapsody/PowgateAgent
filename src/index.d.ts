@@ -55,6 +55,7 @@ export interface GateOptions {
   clock?: () => number;
   rng?: () => number;
   ipResolver?: (request: Request) => string;
+  auditSink?: ((event: Record<string, unknown>) => void) | { append(event: Record<string, unknown>): unknown };
 }
 
 export class Gate {
@@ -104,3 +105,36 @@ export function recommendDifficulty(features: GateFeatures, state: unknown, cfg:
 export function normalizeAdaptive(input?: Record<string, unknown>): Record<string, unknown> & { base: number; min: number; max: number; enabled: boolean; shadow: boolean };
 export function simulate(params?: { base?: 4 | 5 }): Array<Record<string, unknown>>;
 export function formatSimTable(rows: Array<Record<string, unknown>>): string;
+
+// ---- audit ----
+export const GENESIS_HASH: string;
+export function canonicalJson(value: unknown): string;
+export function computeEntryHash(entry: Record<string, unknown>): string;
+export function verifyAuditLog(input: Array<Record<string, unknown>> | string): { ok: boolean; count: number; badAt: number | null; reason: string | null };
+export class MemoryAuditLog {
+  entries: Array<Record<string, unknown>>;
+  constructor(entries?: Array<Record<string, unknown>>);
+  append(event: Record<string, unknown>): Record<string, unknown>;
+  verify(): { ok: boolean; count: number; badAt: number | null; reason: string | null };
+}
+export class FileAuditLog {
+  constructor(path: string, opts?: { fsModule?: unknown });
+  append(event: Record<string, unknown>): Record<string, unknown>;
+  readAll(): Array<Record<string, unknown>>;
+  verify(): { ok: boolean; count: number; badAt: number | null; reason: string | null };
+}
+export function openFileAuditLog(path: string): Promise<FileAuditLog>;
+
+// ---- agent ----
+export const AGENT_GUARDRAILS: { version: number; allowedPaths: readonly string[]; limits: Record<string, { min: number; max: number; integer: boolean }> };
+export function policyHash(policy: unknown): string;
+export function hashGateOptions(options: unknown): string;
+export function validateChange(gate: Record<string, unknown>, change: { path: string; from: unknown; to: unknown }): string | null;
+export function analyze(policy: unknown, observations?: unknown): { findings: Array<{ code: string; severity: string; message: string; evidence?: unknown }> };
+export function buildCandidates(policy: unknown, observations?: unknown, opts?: { minShadowBuckets?: number; minShadowHigher?: number }): Array<Record<string, unknown>>;
+export function heuristicBrain(input: unknown): Promise<{ rationale: string }>;
+export function createOpenAiBrain(opts: { url?: string; apiKey?: string; model?: string; fetchImpl?: typeof fetch; timeoutMs?: number }): (input: unknown) => Promise<{ selectedPaths: string[] | null; rationale: string | null; error?: string }>;
+export function propose(policy: unknown, observations?: unknown, opts?: { now?: number; brain?: (input: unknown) => Promise<any>; brainName?: string; minShadowBuckets?: number; minShadowHigher?: number }): Promise<Record<string, any>>;
+export function applyProposal(currentPolicy: unknown, proposal: Record<string, any>, opts?: { approve?: boolean; approvedBy?: string; now?: number }): { ok: boolean; error?: string; applied?: Array<{ path: string; from: unknown; to: unknown }>; policy?: unknown; basePolicyHash?: string; newPolicyHash?: string; approvedBy?: string; at?: number };
+export function auditProposal(audit: { append(event: unknown): unknown } | null, proposal: Record<string, any>, opts?: { by?: string; at?: number }): unknown;
+export function auditApplied(audit: { append(event: unknown): unknown } | null, result: Record<string, any>, proposal: Record<string, any> | null, opts?: { by?: string; at?: number }): unknown;

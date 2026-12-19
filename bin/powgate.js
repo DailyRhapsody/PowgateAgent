@@ -1,16 +1,23 @@
 #!/usr/bin/env node
 /**
  * adaptive-pow-gate CLI
- *   powgate demo   [--port 8787] [--difficulty 4]
- *   powgate proxy  --upstream http://127.0.0.1:3000 [--port 8787] [--host 127.0.0.1] [--policy file.json]
+ *   powgate demo   [--port 8787] [--difficulty 4] [--audit audit.jsonl]
+ *   powgate proxy  --upstream http://127.0.0.1:3000 [--port 8787] [--host 127.0.0.1]
+ *                  [--policy file.json] [--audit audit.jsonl]
  *   powgate sim    [--difficulty 4|5]
  *   powgate check  --policy file.json
  *   powgate solve  --nonce <hex> --difficulty 4
+ *   powgate agent  inspect|propose|apply|verify ...   (control-plane policy agent)
  */
-import { readFileSync, realpathSync } from 'node:fs';
+import * as nodeFs from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync, existsSync } from 'node:fs';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { Gate, createProxyServer, simulate, formatSimTable, solvePow } from '../src/index.js';
+import {
+  Gate, createProxyServer, simulate, formatSimTable, solvePow,
+  analyze, buildCandidates, propose, applyProposal, auditProposal, auditApplied,
+  createOpenAiBrain, heuristicBrain, policyHash, FileAuditLog,
+} from '../src/index.js';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
@@ -55,6 +62,13 @@ function buildGateOptions(policy) {
   return gateOpts;
 }
 
+function attachAudit(gateOpts, auditPath) {
+  if (!auditPath) return gateOpts;
+  const audit = new FileAuditLog(auditPath, { fsModule: nodeFs });
+  audit.verify(); // refuse to start with a tampered audit file
+  return { ...gateOpts, auditSink: audit };
+}
+
 function cmdDemo(args) {
   const port = Number(args.port || 8787);
   const difficulty = Number(args.difficulty || 4);
@@ -68,11 +82,12 @@ function cmdDemo(args) {
 ${req.url.startsWith('/protected') ? '<p id="secret">Protected content unlocked — your browser solved the proof of work.</p>' : ''}`);
   });
   origin.listen(originPort, '127.0.0.1', () => {
-    const gate = new Gate({
+    const gateOpts = attachAudit({
       secret, difficulty,
       adaptive: { enabled: false, shadow: true, base: difficulty, min: difficulty, max: Math.min(6, difficulty + 1) },
       siteName: 'powgate demo',
-    });
+    }, args.audit);
+    const gate = new Gate(gateOpts);
     const proxy = createProxyServer({ gate, upstream: `http://127.0.0.1:${originPort}` });
     proxy.listen(port, '127.0.0.1', () => {
       console.log('powgate demo running:');
@@ -81,6 +96,7 @@ ${req.url.startsWith('/protected') ? '<p id="secret">Protected content unlocked 
       console.log(`  stats:      http://127.0.0.1:${port}/__powgate/stats`);
       console.log(`  metrics:    http://127.0.0.1:${port}/__powgate/metrics`);
       console.log(`Mode: fixed difficulty ${difficulty} (shadow observation on). Ctrl+C to stop.`);
+      if (args.audit) console.log(`Audit log: ${args.audit} (hash-chained JSONL)`);
     });
     process.on('SIGINT', () => { proxy.close(); origin.close(); process.exit(0); });
   });
@@ -88,7 +104,7 @@ ${req.url.startsWith('/protected') ? '<p id="secret">Protected content unlocked 
 
 function cmdProxy(args) {
   const policy = args.policy ? loadPolicy(args.policy) : {};
-  const gateOpts = buildGateOptions(policy);
+  const gateOpts = attachAudit(buildGateOptions(policy), args.audit);
   const port = Number(args.port || policy.port || 8787);
   const host = args.host || policy.host || '127.0.0.1';
   const upstream = args.upstream || policy.upstream;
@@ -98,7 +114,8 @@ function cmdProxy(args) {
   const server = createProxyServer({ gate, upstream, upstreams, maxBodyBytes: policy.maxBodyBytes });
   server.listen(port, host, () => {
     console.log(`powgate proxy listening on http://${host}:${port} -> ${upstream || JSON.stringify(upstreams)}`);
-    console.log(`difficulty=${gate.difficulty} adaptive=${gate.adaptive.enabled ? (gate.adaptive.shadow ? 'shadow' : 'on') : gate.adaptive.shadow ? 'shadow' : 'off'}`);
+    console.log(`difficulty=${gate.difficulty} adaptive=${gate.adaptive.enabled ? (gate.adaptive.shadow ? 'shadow' : 'on') : gate.adaptive.shadow ? 'shadow' : 'off'} policyHash=${gate.policyHash.slice(0, 12)}`);
+    if (args.audit) console.log(`audit log: ${args.audit}`);
   });
 }
 
@@ -131,6 +148,7 @@ function cmdCheck(args) {
     upstream: policy.upstream || null,
     upstreams: policy.upstreams ? Object.keys(policy.upstreams) : [],
     trustedProxies: gate.trustedProxies,
+    policyHash: gate.policyHash,
   }, null, 2));
 }
 
@@ -139,6 +157,130 @@ function cmdSolve(args) {
   const t0 = Date.now();
   const counter = solvePow(String(args.nonce), Number(args.difficulty));
   console.log(JSON.stringify({ counter, ms: Date.now() - t0 }));
+}
+
+// ---------- control-plane agent ----------
+
+function currentUser() {
+  try {
+    return process.env.USER || process.env.USERNAME || process.env.LOGNAME || 'unknown';
+  } catch { return 'unknown'; }
+}
+
+async function readObservations(src) {
+  if (!src) return {};
+  if (/^https?:\/\//i.test(src)) {
+    const res = await fetch(src);
+    if (!res.ok) throw new Error(`failed to fetch stats: HTTP ${res.status}`);
+    return { stats: await res.json() };
+  }
+  return { stats: JSON.parse(readFileSync(src, 'utf8')) };
+}
+
+async function cmdAgent(args) {
+  const sub = args._[1] || 'help';
+  if (sub === 'inspect') {
+    if (!args.policy) throw new Error('powgate agent inspect: --policy <file.json> required');
+    const policy = loadPolicy(args.policy);
+    const observations = await readObservations(args.stats);
+    const analysis = analyze(policy, observations);
+    const candidates = buildCandidates(policy, observations);
+    console.log(JSON.stringify({ policyHash: policyHash(policy), findings: analysis.findings, candidates }, null, 2));
+    return;
+  }
+
+  if (sub === 'propose') {
+    if (!args.policy) throw new Error('powgate agent propose: --policy <file.json> required');
+    const policy = loadPolicy(args.policy);
+    const observations = await readObservations(args.stats);
+    let brain;
+    let brainName = 'heuristic';
+    if (args.brain && args.brain !== 'heuristic') {
+      if (args.brain !== 'openai') throw new Error('powgate agent propose: --brain must be heuristic or openai');
+      brain = createOpenAiBrain({
+        url: process.env.POWGATE_LLM_URL,
+        apiKey: process.env.POWGATE_LLM_KEY,
+        model: process.env.POWGATE_LLM_MODEL,
+      });
+      brainName = `openai:${process.env.POWGATE_LLM_MODEL || 'default'}`;
+    }
+    const proposal = await propose(policy, observations, brain ? { brain, brainName } : {});
+    if (args.out) writeFileSync(args.out, JSON.stringify(proposal, null, 2) + '\n');
+    const by = typeof args.by === 'string' ? args.by : currentUser();
+    if (args.audit) {
+      const audit = new FileAuditLog(args.audit, { fsModule: nodeFs });
+      auditProposal(audit, proposal, { by });
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      id: proposal.id,
+      changes: proposal.changes.map((c) => ({ path: c.path, from: c.from, to: c.to })),
+      rationale: proposal.rationale,
+      brain: proposal.brain,
+      ...(proposal.brainError ? { brainError: proposal.brainError } : {}),
+      out: args.out || null,
+      approved: false,
+      next: args.out ? `review, then: powgate agent apply --policy ${args.policy} --proposal ${args.out} --approve` : null,
+    }, null, 2));
+    return;
+  }
+
+  if (sub === 'apply') {
+    if (!args.policy || !args.proposal) throw new Error('powgate agent apply: --policy <file.json> --proposal <proposal.json> --approve required');
+    const raw = JSON.parse(readFileSync(args.policy, 'utf8'));
+    const current = normalizePolicy(raw);
+    const proposal = JSON.parse(readFileSync(args.proposal, 'utf8'));
+    const by = typeof args.by === 'string' ? args.by : currentUser();
+    const result = applyProposal(current, proposal, { approve: args.approve === true, approvedBy: by });
+    if (!result.ok) throw new Error(`powgate agent apply: ${result.error}`);
+    const backup = `${args.policy}.bak`;
+    writeFileSync(backup, JSON.stringify(raw, null, 2) + '\n');
+    writeFileSync(args.policy, JSON.stringify(result.policy, null, 2) + '\n');
+    if (args.audit) {
+      const audit = new FileAuditLog(args.audit, { fsModule: nodeFs });
+      auditApplied(audit, result, proposal, { by });
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      applied: result.applied,
+      basePolicyHash: result.basePolicyHash,
+      newPolicyHash: result.newPolicyHash,
+      approvedBy: result.approvedBy,
+      backup,
+      audit: args.audit || null,
+    }, null, 2));
+    return;
+  }
+
+  if (sub === 'verify') {
+    if (!args.audit) throw new Error('powgate agent verify: --audit <audit.jsonl> required');
+    if (!existsSync(args.audit)) throw new Error(`powgate agent verify: ${args.audit} does not exist`);
+    const audit = new FileAuditLog(args.audit, { fsModule: nodeFs });
+    const result = audit.verify();
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  console.log(`powgate agent — control-plane policy agent (never changes live traffic directly)
+
+Usage:
+  powgate agent inspect --policy file.json [--stats stats.json|http://.../__powgate/stats]
+      Print findings and the bounded candidate changes the agent would consider.
+
+  powgate agent propose --policy file.json [--stats <file|url>] [--out proposal.json]
+                        [--audit audit.jsonl] [--brain heuristic|openai] [--by name]
+      Write a proposal. Nothing is applied. --brain openai uses an OpenAI-compatible
+      endpoint (POWGATE_LLM_URL, POWGATE_LLM_KEY, POWGATE_LLM_MODEL) only to select
+      from candidates and write the rationale; values stay heuristic and validated.
+
+  powgate agent apply --policy file.json --proposal proposal.json --approve
+                      [--audit audit.jsonl] [--by name]
+      Human approval step. Verifies base policy hash, guardrails and new policy hash,
+      writes a .bak backup, then replaces the policy file and appends an audit entry.
+
+  powgate agent verify --audit audit.jsonl
+      Verify the SHA-256 hash chain of an audit log (exit 1 on the first bad entry).`);
 }
 
 // Resolve symlinks: npm/npx invoke the CLI through node_modules/.bin/powgate,
@@ -158,16 +300,21 @@ if (isMain) {
     else if (cmd === 'sim') cmdSim(args);
     else if (cmd === 'check') cmdCheck(args);
     else if (cmd === 'solve') cmdSolve(args);
+    else if (cmd === 'agent') await cmdAgent(args);
     else {
       console.log(`adaptive-pow-gate ${pkg.version}
 
 Usage:
-  powgate demo   [--port 8787] [--difficulty 4]         Local demo (origin + gated proxy, in-memory)
+  powgate demo   [--port 8787] [--difficulty 4] [--audit audit.jsonl]
+                                                       Local demo (origin + gated proxy, in-memory)
   powgate proxy  --upstream <url> [--port 8787]        Reverse proxy in front of any site
-                 [--policy file.json] [--host 127.0.0.1]
+                 [--policy file.json] [--host 127.0.0.1] [--audit audit.jsonl]
   powgate sim    [--difficulty 4|5]                    Offline policy simulation table
   powgate check  --policy file.json                    Validate a policy file
-  powgate solve  --nonce <hex> --difficulty <n>        Solve a PoW locally (testing)`);
+  powgate solve  --nonce <hex> --difficulty <n>        Solve a PoW locally (testing)
+  powgate agent  inspect|propose|apply|verify          Control-plane policy agent + audit chain
+
+Run 'powgate agent' for the agent workflow.`);
     }
   } catch (err) {
     console.error(String(err && err.message ? err.message : err));

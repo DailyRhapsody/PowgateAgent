@@ -37,10 +37,13 @@
 | `trustedProxies` | string[] | `[]` | CIDRs of your own reverse proxies. When the TCP peer is in this list, client IP is taken from `clientIpHeader` or the rightmost untrusted hop of `X-Forwarded-For`, and `X-Forwarded-Proto: https` enables `Secure` cookies. |
 | `clientIpHeader` | string\|null | `null` | Header to trust for the client IP in fetch-style deployments (must be a header your platform overwrites, e.g. `cf-connecting-ip`). |
 | `secureCookies` | `'auto'`\|true\|false | `'auto'` | `auto`: HTTPS request URL, or trusted proxy + `X-Forwarded-Proto: https`. |
+| `auditSink` | `(event) => void` \| `{append(event)}` | `null` | Receives `gate.decision` and `gate.verify` audit events. `FileAuditLog` / `MemoryAuditLog` from `audit.js` implement `append`. Sink errors are swallowed. |
 | `ipResolver` | `(request) => string` | — | Override IP resolution entirely. |
 | `clock` / `rng` | functions | Date.now / Math.random | Injectable for tests. |
 
 Unknown option names and wrong types make the `Gate` constructor throw at startup (`validateGateOptions`), and `powgate check` fails on them.
+
+`/__powgate/stats` includes `policyHash` (stable hash of gate options, computed by `hashGateOptions`).
 
 ## Cookies and tokens
 

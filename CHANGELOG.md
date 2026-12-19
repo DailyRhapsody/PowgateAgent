@@ -4,6 +4,23 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.1.0 — 2026-12-19
+
+- Control-plane policy agent (`powgate agent inspect|propose|apply|verify`): reads stats/shadow data,
+  proposes bounded policy changes, requires explicit `--approve`, verifies base/new policy hashes and
+  writes a `.bak` backup before rewriting the policy file.
+- Guardrails: whitelisted knobs only (`adaptive.enabled`, `adaptive.shadow`, `adaptive.violationsToEscalate`,
+  `adaptive.cooldownMs`, `adaptive.cost`, `rateLimit.limit`, `verifyRateLimit.limit`), hard bounds,
+  evidence thresholds; difficulty, IP/path lists, proxies, secrets and tokens are never agent-editable.
+- Optional OpenAI-compatible brain (`--brain openai`) that may only pick from deterministic candidates
+  and write a rationale; values are re-validated at apply time; failures fall back to heuristics.
+- Auditable middleware: `auditSink` option + `--audit <file>` on `powgate proxy` / `powgate demo`;
+  JSONL hash-chained audit log (`FileAuditLog`, `MemoryAuditLog`, `verifyAuditLog`) with `gate.decision`
+  and `gate.verify` events, hashed IPs, no query strings, `policyHash` on every event and in stats.
+- `powgate proxy`/`check` print `policyHash`; `powgate check` includes it in JSON.
+- 11 new tests (43 total): audit chain tamper detection, Gate audit events, agent guardrails,
+  OpenAI brain sandboxing, CLI end-to-end workflow. Docs: docs/agent.md, README sections.
+
 ## 1.0.1 — 2026-12-19
 
 - Fix CLI entry detection when invoked through a symlink (`node_modules/.bin/powgate`, `npx`):

@@ -29,6 +29,7 @@ Notes:
 - The proxy preserves the visitor's `Host` header for the upstream and rewrites absolute `Location` headers that point at the upstream back to the visitor-facing host.
 - Streaming responses are piped through unchanged (no gzip/body rewriting surprises). Request bodies are buffered up to `maxBodyBytes` (default 10 MB); larger bodies get `413`.
 - Non-GET/HEAD requests are forwarded without inspection. `/__powgate/*` endpoints are always answered by the gate.
+- Add `--audit audit.jsonl` to append a hash-chained audit log of decisions and verifications (see [agent.md](agent.md)).
 
 ### nginx in front of `powgate proxy`
 
@@ -166,7 +167,7 @@ export default {
 };
 ```
 
-`wrap(app)` preserves all trailing arguments (`request, env, ctx`). To deploy the example from this repo, create your own Worker project, add `"adaptive-pow-gate": "github:DailyRhapsody/adaptive-pow-gate#v1.0.1"` to its `package.json`, install, then `wrangler deploy` (needs a `wrangler.toml` with `name` and `compatibility_date`).
+`wrap(app)` preserves all trailing arguments (`request, env, ctx`). To deploy the example from this repo, create your own Worker project, add `"adaptive-pow-gate": "github:DailyRhapsody/adaptive-pow-gate#v1.1.0"` to its `package.json`, install, then `wrangler deploy` (needs a `wrangler.toml` with `name` and `compatibility_date`).
 
 ## 7. Docker
 
