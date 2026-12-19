@@ -25,7 +25,7 @@ Requirements: Node.js 20 or newer. The package is distributed from GitHub Releas
 
 ```bash
 # 1. Try the demo: an origin on :8788 behind the gate on :8787
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 demo
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.1 demo
 
 # Open http://127.0.0.1:8787/protected in a browser (slow, it challenges),
 # and compare with the origin: http://127.0.0.1:8788/protected (no gate).
@@ -36,7 +36,7 @@ npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 demo
 
 ```bash
 export POWGATE_SECRET=$(openssl rand -hex 24)
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 proxy \
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.1 proxy \
   --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
 # Point nginx/Caddy at 127.0.0.1:8787 and terminate TLS there.
 ```
@@ -49,14 +49,14 @@ Your site keeps running unchanged on port 3000. Only `GET`/`HEAD` HTML-like requ
 
 ```bash
 cp examples/powgate.policy.json my-policy.json
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 \
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.1 \
   proxy --policy my-policy.json
 ```
 
 `secret` is read from `POWGATE_SECRET` when set (the environment wins over the file). Never commit a real secret. Validate before deploying:
 
 ```bash
-POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 check --policy my-policy.json
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.1 check --policy my-policy.json
 ```
 
 `check` rejects unknown option names, wrong types, missing secret and placeholder secrets. Options that pass at startup do not fail later: a typo in a policy file fails the process, not an individual visitor.
@@ -208,7 +208,7 @@ Common options: `secret`, `difficulty`, `adaptive`, `seedTtlMs`, `passTtlMs`, `b
 git clone https://github.com/DailyRhapsody/adaptive-pow-gate.git
 cd adaptive-pow-gate && npm test        # zero dependencies; Node 20+
 # or as a dependency in your project:
-npm install github:DailyRhapsody/adaptive-pow-gate#v1.0.0
+npm install github:DailyRhapsody/adaptive-pow-gate#v1.0.1
 ```
 
 ## Development

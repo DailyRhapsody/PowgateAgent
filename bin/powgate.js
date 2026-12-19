@@ -7,8 +7,9 @@
  *   powgate check  --policy file.json
  *   powgate solve  --nonce <hex> --difficulty 4
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { Gate, createProxyServer, simulate, formatSimTable, solvePow } from '../src/index.js';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -140,7 +141,13 @@ function cmdSolve(args) {
   console.log(JSON.stringify({ counter, ms: Date.now() - t0 }));
 }
 
-const isMain = process.argv[1] && new URL(import.meta.url).pathname === new URL(`file://${process.argv[1]}`).pathname;
+// Resolve symlinks: npm/npx invoke the CLI through node_modules/.bin/powgate,
+// so comparing raw argv[1] with import.meta.url would wrongly treat it as a library import.
+let isMain = false;
+try {
+  isMain = Boolean(process.argv[1]) &&
+    realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+} catch { isMain = false; }
 if (isMain) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0] || 'help';

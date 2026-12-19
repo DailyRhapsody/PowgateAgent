@@ -1,6 +1,6 @@
 {
   "name": "adaptive-pow-gate",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Drop-in proof-of-work bot gate for any website: adaptive difficulty, zero dependencies, reverse-proxy and framework adapters.",
   "type": "module",
   "license": "MIT",

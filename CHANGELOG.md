@@ -4,6 +4,12 @@ All notable changes are documented here. This project follows [Semantic Versioni
 patch = fixes, minor = backward-compatible features, major = breaking API or policy changes.
 Every release is tagged `vX.Y.Z` and published as a GitHub Release.
 
+## 1.0.1 — 2026-12-19
+
+- Fix CLI entry detection when invoked through a symlink (`node_modules/.bin/powgate`, `npx`):
+  resolve `process.argv[1]` with `realpath`, so `powgate --version` / `powgate demo` work when
+  installed as a dependency. The executable bit is kept on `bin/powgate.js`.
+
 ## 1.0.0 — 2026-12-18
 
 First public release.
