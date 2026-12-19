@@ -56,7 +56,8 @@ test('RedisStore.applyOutcome uses the atomic Lua path for single-arm success up
   const evalCall = calls.find((c) => c.cmd[0] === 'EVAL');
   assert.ok(evalCall && evalCall.cmd[1].includes("redis.call('SET'"));
   assert.equal(evalCall.cmd[3], 'powgate:arms:b1');
-  assert.deepEqual(evalCall.cmd.slice(4), ['4', '1', '0', '0', '3600']);
+  assert.deepEqual(evalCall.cmd.slice(4, 9), ['4', '1', '0', '0', '3600']);
+  assert.match(evalCall.cmd[9], /"arms":\{"4":\[6,1\],"5":\[1,1\]\}/);
 });
 
 test('RedisStore.applyOutcome falls back to SET when nothing changes (failure not learned)', async () => {

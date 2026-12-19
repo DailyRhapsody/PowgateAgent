@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Gate } from '../src/gate.js';
+import { Gate, kPeerIp } from '../src/gate.js';
 import { solvePow, verifyPow } from '../src/sha256.js';
 import { createFetchGate } from '../src/adapters.js';
 
 const SECRET = 'test-secret-0123456789abcdef';
 
 function req(path, { ip = '203.0.113.9', accept = 'text/html,application/xhtml+xml', ua = 'Mozilla/5.0 Test', cookie = '', method = 'GET', body, headers = {} } = {}) {
-  const h = new Headers({ accept, 'user-agent': ua, 'x-powgate-client-ip': ip, ...headers });
+  const h = new Headers({ accept, 'user-agent': ua, ...headers });
   if (cookie) h.set('cookie', cookie);
-  return new Request(`https://example.test${path}`, { method, headers: h, body });
+  const request = new Request(`https://example.test${path}`, { method, headers: h, body });
+  Object.defineProperty(request, kPeerIp, { value: ip, enumerable: false });
+  return request;
 }
 
 function cookieFrom(res, name) {
@@ -26,18 +28,21 @@ function parseCfg(html) {
 }
 
 test('allow rules: static assets, allow paths, good bots, allow-list IPs', async () => {
-  const gate = new Gate({ secret: SECRET, allowIps: ['198.51.100.0/24'] });
+  const gate = new Gate({ secret: SECRET, allowIps: ['198.51.100.0/24'], adaptive: { shadow: false } });
   const app = () => new Response('ok');
   const { handler } = createFetchGate(gate);
   const wrapped = (r) => handler(r, app);
 
   assert.equal((await gate.decide(req('/style.css', { accept: '*/*' }))).action, 'allow');
-  assert.equal((await gate.decide(req('/api/json', { accept: 'application/json' }))).action, 'allow');
   assert.equal((await gate.decide(req('/robots.txt'))).action, 'allow');
   assert.equal((await gate.decide(req('/', { ua: 'Mozilla/5.0 (compatible; Googlebot/2.1)' }))).action, 'allow');
   assert.equal((await gate.decide(req('/', { ip: '198.51.100.42' }))).action, 'allow');
-  const denied = await gate.decide(req('/private', { headers: { 'x-powgate-test': '1' } }));
-  assert.equal(denied.action, 'challenge');
+  assert.equal((await gate.decide(req('/', { ip: '::ffff:198.51.100.7' }))).action, 'allow');
+  // Client-declared Accept is never a bypass: missing / */* / application/json are all challenged.
+  for (const accept of ['*/*', 'application/json', '']) {
+    const d = await gate.decide(req('/private', { accept }));
+    assert.equal(d.action, 'challenge', `Accept: ${accept} must not bypass`);
+  }
   const res = await wrapped(req('/style.css', { accept: '*/*' }));
   assert.equal(await res.text(), 'ok');
 });
@@ -146,7 +151,7 @@ test('violations escalate difficulty per IP; shadow mode logs recommendation but
   const sd = await shadowGate.decide(req('/'));
   assert.equal(sd.difficulty, 4); // base kept
   const stats = shadowGate.statsJson();
-  assert.equal(stats.mode, 'fixed');
+  assert.equal(stats.mode, 'shadow');
   assert.equal(stats.shadow.buckets, 1);
   assert.equal(stats.shadow.higher, 1);
   assert.equal(stats.shadow.reasons.violations, 1);

@@ -1,115 +1,65 @@
-# Adapters & deployment recipes
+# Adapters & deployment guides
 
-Every adapter uses the same `Gate` semantics: `/__powgate/verify`, `/__powgate/stats`,
-`/__powgate/metrics` are handled by the gate; protected HTML gets the challenge page;
-everything else reaches your app or upstream untouched. The gate **fails open**: if its
-own code throws (e.g. store outage) the request is forwarded, not blocked.
+All adapters use the same `Gate` core; options are identical (see [policy.md](policy.md)).
 
-## 1. Reverse proxy CLI (any stack)
+## 1. Reverse proxy CLI (any stack: PHP, WordPress, static, Python, Rails…)
 
 ```bash
-POWGATE_SECRET='a-long-random-string' \
-node bin/powgate.js proxy --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
+export POWGATE_SECRET=$(openssl rand -hex 24)
+powgate proxy --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
 ```
 
-Policy file with multiple hosts:
+or with a policy file (`--policy my-policy.json`):
 
 ```json
 {
-  "upstreams": {
-    "example.com": "http://127.0.0.1:3000",
-    "blog.example.com": "http://127.0.0.1:4000"
-  },
+  "upstream": "http://127.0.0.1:3000",
   "gate": {
     "difficulty": 4,
-    "adaptive": { "enabled": false, "shadow": true },
-    "adminToken": "choose-a-token",
-    "rateLimit": { "limit": 120, "windowMs": 60000 }
+    "trustedProxies": ["127.0.0.1", "::1"],
+    "siteName": "example.com"
   }
 }
 ```
 
-`secret` can live in `gate.secret` or in the `POWGATE_SECRET` environment variable.
+Notes:
 
-### nginx in front of powgate
+- `upstream` / `upstreams` / `port` / `host` / `maxBodyBytes` are top-level keys; put `trustedProxies` **inside `gate`** (it is a gate option). Example policy file: `examples/powgate.policy.json`.
+- `upstreams` maps `Host` header (without port) → origin URL for multi-site setups.
+- The proxy preserves the visitor's `Host` header for the upstream and rewrites absolute `Location` headers that point at the upstream back to the visitor-facing host.
+- Streaming responses are piped through unchanged (no gzip/body rewriting surprises). Request bodies are buffered up to `maxBodyBytes` (default 10 MB); larger bodies get `413`.
+- Non-GET/HEAD requests are forwarded without inspection. `/__powgate/*` endpoints are always answered by the gate.
+
+### nginx in front of `powgate proxy`
+
+When nginx terminates TLS and talks to the proxy on loopback, every connection arrives from `127.0.0.1`. Add `trustedProxies` so the gate reads the real client from `X-Forwarded-For`:
 
 ```nginx
 server {
-  listen 443 ssl http2;
-  server_name example.com;
-  # ... certificates ...
-  location / {
-    proxy_pass http://127.0.0.1:8787;
-    proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_http_version 1.1;
-  }
+    listen 443 ssl;
+    http2 on;
+    server_name example.com;
+
+    # ssl_certificate / ssl_certificate_key ...
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+    }
 }
 ```
 
-The proxy sets `x-powgate-client-ip` from the socket address itself and strips any inbound
-copy, so the client cannot spoof it. When nginx is in front and powgate only sees nginx's
-loopback address, configure a custom `ipResolver` (library mode) or use the in-process
-adapters so the real client IP is available from `X-Forwarded-For` / `CF-Connecting-IP`.
+With `"trustedProxies": ["127.0.0.1", "::1"]` in the policy's `gate` object:
 
-### Caddy
+- the gate walks `X-Forwarded-For` from the right and takes the first hop not in `trustedProxies` (the address nginx observed);
+- `Secure` is added to cookies when `X-Forwarded-Proto: https`;
+- without `trustedProxies`, `127.0.0.1` is used for every visitor, so all visitors share one rate-limit bucket (120 req/min by default).
 
-```caddyfile
-example.com {
-  reverse_proxy 127.0.0.1:8787
-}
-```
-
-### systemd unit (VPS)
-
-```ini
-[Unit]
-Description=adaptive-pow-gate proxy
-After=network.target
-
-[Service]
-Environment=POWGATE_SECRET=change-me-to-a-long-random-string
-ExecStart=/usr/bin/node /opt/adaptive-pow-gate/bin/powgate.js proxy --policy /etc/powgate/policy.json --port 8787 --host 127.0.0.1
-Restart=always
-User=powgate
-
-[Install]
-WantedBy=multi-user.target
-```
-
-## 2. Fetch / Cloudflare Workers / Deno / Bun
-
-```js
-import { createFetchGate } from 'adaptive-pow-gate';
-
-const { wrap } = createFetchGate({
-  secret: env.POWGATE_SECRET,        // Workers secret binding
-  difficulty: 4,
-  adminToken: env.POWGATE_ADMIN_TOKEN,
-  // Workers KV doesn't fit the counter/store interface; for single-isolate usage the
-  // default MemoryStore works. For multi-isolate consistency use RedisStore (Upstash REST).
-});
-
-export default {
-  fetch: wrap(async (request) => {
-    return new Response('<h1>Hello</h1>', { headers: { 'content-type': 'text/html' } });
-  }),
-};
-```
-
-With Hono:
-
-```js
-import { Hono } from 'hono';
-import { createHonoMiddleware } from 'adaptive-pow-gate';
-
-const app = new Hono();
-app.use('*', createHonoMiddleware({ secret: c.env.POWGATE_SECRET, difficulty: 4 }));
-app.get('/', (c) => c.html('<h1>Hello</h1>'));
-```
-
-## 3. Express / Connect / Node http
+## 2. Node middleware (Express / Connect)
 
 ```js
 import express from 'express';
@@ -119,25 +69,35 @@ const app = express();
 app.use(createNodeMiddleware({
   secret: process.env.POWGATE_SECRET,
   difficulty: 4,
-  adminToken: process.env.POWGATE_ADMIN_TOKEN,
+  trustedProxies: ['127.0.0.1', '::1'],
 }));
-app.get('/', (req, res) => res.send('<h1>Hello</h1>'));
+app.post('/api/echo', express.json(), (req, res) => res.json({ echo: req.body }));
 app.listen(3000);
 ```
 
-- Non-GET/HEAD requests are passed straight to `next()` so bodies are never consumed by the gate.
-- `/__powgate/verify` and `/__powgate/stats|metrics` are intercepted before `next()`.
+`POST`/`PUT`/`PATCH`/`DELETE` requests are handed to `next()` before any body is read, so body parsers work normally. Only `GET`/`HEAD` page requests are inspected.
+
+## 3. Plain Node handler
+
+```js
+import http from 'node:http';
+import { createNodeHandler } from 'adaptive-pow-gate';
+
+http.createServer(createNodeHandler({ secret: process.env.POWGATE_SECRET }, (req, res) => {
+  res.setHeader('content-type', 'text/html');
+  res.end('<h1>Hello</h1>');
+})).listen(3000);
+```
 
 ## 4. Next.js App Router
 
-Route handler for the verify/stats/metrics endpoints:
+Two files that must share the same custom paths:
+
+`app/api/powgate/[...path]/route.ts`
 
 ```ts
-// app/api/powgate/[...path]/route.ts
 import { createNextRouteHandlers } from 'adaptive-pow-gate';
 
-// Note: keep these paths in sync with the middleware options below — the gate must
-// know where its own endpoints live.
 export const { GET, POST } = createNextRouteHandlers({
   secret: process.env.POWGATE_SECRET!,
   difficulty: 4,
@@ -147,13 +107,13 @@ export const { GET, POST } = createNextRouteHandlers({
 });
 ```
 
-Protecting pages in `middleware.ts` (Edge runtime, Web APIs only):
+`middleware.ts`
 
 ```ts
 import { NextResponse } from 'next/server';
 import { createFetchGate } from 'adaptive-pow-gate';
 
-const { handler } = createFetchGate({
+const { wrap } = createFetchGate({
   secret: process.env.POWGATE_SECRET!,
   difficulty: 4,
   verifyPath: '/api/powgate/verify',
@@ -161,48 +121,92 @@ const { handler } = createFetchGate({
   metricsPath: '/api/powgate/metrics',
 });
 
-export async function middleware(request: Request) {
-  return handler(request, () => NextResponse.next());
-}
-
+export const middleware = wrap(() => NextResponse.next());
 export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'] };
 ```
 
-Caveat: each Edge isolate creates its own gate, so `MemoryStore` counters are per-isolate.
-Pass a shared `RedisStore` if you need consistent rate limits/violations across instances.
+- `middleware.ts` protects pages and answers the gate endpoints itself (the middleware runs before route handlers).
+- Each Edge isolate has its own `MemoryStore`; use a shared `RedisStore` for cross-instance limits.
+- With the defaults (`/__powgate/*`), the route handler file is optional. If you prefer no extra route file, pass the same default paths and skip it — but then your site needs a rewrite for `/__powgate/*` or the middleware must answer them (it does).
 
-Note: `middleware.ts` runs on the Edge runtime where `process.env` is statically replaced;
-make sure `POWGATE_SECRET` is set for the Edge environment. For multi-instance
-deployments back the gate with `RedisStore` (Upstash REST works from Edge).
-
-## 5. Multi-instance storage (Redis / Upstash)
+## 5. Hono
 
 ```js
-import { RedisStore, createFetchGate } from 'adaptive-pow-gate';
+import { Hono } from 'hono';
+import { createHonoMiddleware } from 'adaptive-pow-gate';
 
-const store = new RedisStore({
-  url: process.env.UPSTASH_REDIS_REST_URL,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN,
-  prefix: 'powgate:',
-});
-const { wrap } = createFetchGate({ secret: process.env.POWGATE_SECRET, difficulty: 4, store });
+const app = new Hono();
+app.use('*', createHonoMiddleware({
+  secret: process.env.POWGATE_SECRET,
+  difficulty: 4,
+  clientIpHeader: 'cf-connecting-ip', // if deployed on Cloudflare Workers
+}));
+app.get('/', (c) => c.html('<h1>Hello</h1>'));
+export default app;
 ```
 
-Keys written (all prefixed): `rl:<ipHash>` (rate limit window), `vrl:<ipHash>` (verify rate
-limit), `viol:<ipHash>` (violations), `used:<nonce>` (one-time seed), `arms:<bucket>` (adaptive arms).
-`RedisStore.applyOutcome` uses an `EVAL` script for atomic arm updates when a single arm changes.
+The snippet uses `process.env` at module scope; in Workers pass the secret from your handler or build the middleware lazily from `env` (see `examples/hono.js`).
 
-## 6. Trusting client IP headers
+## 6. Cloudflare Workers / Deno / Bun (Fetch API)
 
-Default IP resolution order: `x-powgate-client-ip` → `cf-connecting-ip` → `x-real-ip` →
-first value of `x-forwarded-for` → `unknown`.
+```js
+import { createFetchGate } from 'adaptive-pow-gate';
 
-- The built-in proxy always overwrites `x-powgate-client-ip` from the socket and strips inbound copies.
-- Behind your own reverse proxy, pass `X-Forwarded-For` / `CF-Connecting-IP` correctly, or supply
-  `ipResolver(request)` so the gate sees the true client address (needed for meaningful violations/rate limits).
+let cached;
+const getGate = (env) => (cached ??= createFetchGate({
+  secret: env.POWGATE_SECRET,
+  difficulty: 4,
+  clientIpHeader: 'cf-connecting-ip',
+}));
 
-## 7. What is not supported yet
+export default {
+  fetch(request, env, ctx) {
+    return getGate(env).wrap(() => new Response('Hello'))(request, env, ctx);
+  },
+};
+```
 
-- WebSocket upgrades through the reverse proxy (use framework adapters or keep WS at your edge).
-- Native Caddy/Nginx/Traefik modules (use the reverse proxy in between; Traefik can also use it as a backend).
-- HTTP/2 on the proxy listener (front it with Caddy/nginx for HTTP/2).
+`wrap(app)` preserves all trailing arguments (`request, env, ctx`). To deploy the example from this repo, create your own Worker project, add `"adaptive-pow-gate": "github:DailyRhapsody/adaptive-pow-gate#v1.0.0"` to its `package.json`, install, then `wrangler deploy` (needs a `wrangler.toml` with `name` and `compatibility_date`).
+
+## 7. Docker
+
+Build from the repository root:
+
+```bash
+docker build -f examples/Dockerfile -t powgate .
+docker run --rm -p 127.0.0.1:8787:8787 \
+  -e POWGATE_SECRET=$(openssl rand -hex 24) \
+  powgate
+# Upstream defaults to http://host.docker.internal:3000.
+# On Linux add: --add-host=host.docker.internal:host-gateway
+# Or pass your own command:
+docker run --rm -p 127.0.0.1:8787:8787 -e POWGATE_SECRET=...
+  powgate node bin/powgate.js proxy --port 8787 --host 0.0.0.0 \
+  --upstream http://nginx
+```
+
+## 8. Fetch-handler without a framework
+
+```js
+import { createFetchGate } from 'adaptive-pow-gate';
+
+const { handler } = createFetchGate({ secret: process.env.POWGATE_SECRET });
+export default (request) => handler(request, () => new Response('<h1>Hello</h1>', {
+  headers: { 'content-type': 'text/html' },
+}));
+```
+
+## Error behaviour
+
+| Situation | Behaviour |
+|---|---|
+| `decide()` throws (e.g. store outage) | Fail open: request forwarded to the app / upstream |
+| `/__powgate/verify` throws | `503 {"error":"gate temporarily unavailable","retry":true}` |
+| Store outage during one-time nonce marking | In-process nonce set is used instead; replay is still rejected in that instance |
+| Request body larger than `maxBodyBytes` (proxy / gate endpoints) | `413 {"error":"payload too large"}` |
+| Invalid options at startup | Constructor throws — process does not start |
+
+## Migrating to a new version
+
+- Policy, cookie and CLI compatibility follows SemVer; breaking changes get a major version.
+- Each release is a git tag + GitHub Release; pin `#vX.Y.Z` in install commands.

@@ -38,13 +38,18 @@ export class MemoryStore {
     return next;
   }
 
-  /** Atomic read-modify-write for arm state (single process so trivially atomic). */
+  /** Atomic read-modify-write for arm state (no await between read and write). */
   async applyOutcome(key, { baseArms, apply, ttlSeconds }) {
-    const raw = await this.get(key);
-    let state;
-    try { state = raw ? JSON.parse(raw) : null; } catch { state = null; }
+    const hit = this.#live(key);
+    let state = null;
+    if (hit) {
+      try { state = JSON.parse(hit.value); } catch { state = null; }
+    }
     const out = apply(state ?? baseArms);
-    await this.set(key, JSON.stringify(out), ttlSeconds ? { ex: ttlSeconds } : {});
+    this.map.set(key, {
+      value: JSON.stringify(out),
+      exp: ttlSeconds ? Date.now() + ttlSeconds * 1000 : 0,
+    });
     return out;
   }
 }
@@ -55,25 +60,24 @@ if c == 1 and tonumber(ARGV[1]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) 
 return c
 `;
 
-// Atomic arm update: keeps the state in a JSON string, decodes with cjson, applies
-// one outcome (passed in as difficulty/reward increments) and writes it back.
+// Atomic arm update: decode stored JSON (or the supplied base state on first write),
+// apply one delta, write back with TTL. Preserves all arms and priors.
 const ARM_SCRIPT = `
 local raw = redis.call('GET', KEYS[1])
+if not raw then raw = ARGV[6] end
 local d = ARGV[1]
 local incA = tonumber(ARGV[2])
 local incB = tonumber(ARGV[3])
-local raised = tonumber(ARGV[4])
+local raised = tonumber(ARGV[4]) or 0
 local ttl = tonumber(ARGV[5])
 local arms = {}
-if raw then
-  local ok, obj = pcall(cjson.decode, raw)
-  if ok and type(obj) == 'table' and type(obj.arms) == 'table' then
-    for k, v in pairs(obj.arms) do
-      if type(v) == 'table' then arms[tostring(k)] = { tonumber(v[1]) or 0, tonumber(v[2]) or 0 } end
-    end
-    local r = tonumber(obj.raisedAt)
-    if r and r > raised then raised = r end
+local ok, obj = pcall(cjson.decode, raw)
+if ok and type(obj) == 'table' and type(obj.arms) == 'table' then
+  for k, v in pairs(obj.arms) do
+    if type(v) == 'table' then arms[tostring(k)] = { tonumber(v[1]) or 1, tonumber(v[2]) or 1 } end
   end
+  local r = tonumber(obj.raisedAt)
+  if r and r > raised then raised = r end
 end
 if not arms[d] then arms[d] = { 1, 1 } end
 arms[d][1] = arms[d][1] + incA
@@ -88,10 +92,6 @@ return out
 `;
 
 export class RedisStore {
-  /**
-   * @param {{url:string, token:string, fetchImpl?:typeof fetch, prefix?:string}} opts
-   *   url/token are the Upstash Redis REST URL and token.
-   */
   constructor({ url, token, fetchImpl = globalThis.fetch, prefix = 'powgate:' }) {
     if (!url || !token) throw new Error('RedisStore requires url and token');
     if (typeof fetchImpl !== 'function') throw new Error('RedisStore requires fetch');
@@ -136,16 +136,13 @@ export class RedisStore {
   }
 
   async applyOutcome(key, { apply, baseArms, ttlSeconds }) {
-    // The Lua path mirrors policy.applyOutcome for success-only updates. When the
-    // caller needs a custom update (e.g. learnFromFailures), fall back to read/write.
     const raw = await this.get(key);
     let state;
     try { state = raw ? JSON.parse(raw) : null; } catch { state = null; }
     const prev = state ?? baseArms;
     const out = apply(prev);
-    // Compute increments for the arm that changed; if multiple changed use full write.
     const keys = new Set([...Object.keys(prev?.arms ?? {}), ...Object.keys(out.arms ?? {})]);
-    let changed = [];
+    const changed = [];
     for (const k of keys) {
       const a = prev?.arms?.[k] ?? [0, 0];
       const b = out.arms?.[k] ?? [0, 0];
@@ -153,9 +150,10 @@ export class RedisStore {
     }
     if (changed.length === 1) {
       const [d, incA, incB] = changed[0];
+      const baseJson = JSON.stringify({ arms: baseArms?.arms ?? {}, raisedAt: 0 });
       const v = await this.command(
         'EVAL', ARM_SCRIPT, 1, this.key(key),
-        String(d), String(incA), String(incB), String(out.raisedAt || 0), String(ttlSeconds || 604800),
+        String(d), String(incA), String(incB), String(out.raisedAt || 0), String(ttlSeconds || 604800), baseJson,
       );
       try { return JSON.parse(String(v)); } catch { return out; }
     }

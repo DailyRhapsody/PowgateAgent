@@ -1,13 +1,17 @@
 export {
   Gate,
   parseCookies,
-  solvePow,
-  verifyPow,
+  normalizeIp,
+  ipInCidr,
+  ipSubnet,
+  validateGateOptions,
+  kPeerIp,
+  ALLOWED_OPTIONS,
   DEFAULT_ALLOW_PATHS,
   DEFAULT_ALLOW_BOTS,
   DEFAULT_ALLOW_EXTENSIONS,
 } from './gate.js';
-export { sha256Hex, solvePow as solve, verifyPow as verify } from './sha256.js';
+export { sha256Hex, solvePow, verifyPow } from './sha256.js';
 export { renderChallengePage, solverSource, pickLocale } from './challenge.js';
 export { MemoryStore, RedisStore } from './store.js';
 export {

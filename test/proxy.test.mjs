@@ -32,7 +32,7 @@ test('reverse proxy end-to-end: any stack gets a working gate with zero code', a
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ echo: Buffer.concat(chunks).toString(), cookie: req.headers.cookie || '' }));
+        res.end(JSON.stringify({ echo: Buffer.concat(chunks).toString(), cookie: req.headers.cookie || '', host: req.headers.host }));
       });
       return;
     }
@@ -42,7 +42,7 @@ test('reverse proxy end-to-end: any stack gets a working gate with zero code', a
   const originPort = await listen(origin);
   t.after(() => { origin.closeAllConnections?.(); origin.close(); });
 
-  const gate = new Gate({ secret: 'proxy-test-secret-0123456789', difficulty: 3 });
+  const gate = new Gate({ secret: 'proxy-test-secret-0123456789', difficulty: 3, adaptive: { shadow: false } });
   const proxy = createProxyServer({ gate, upstream: `http://127.0.0.1:${originPort}` });
   const proxyPort = await listen(proxy);
   t.after(() => { proxy.closeAllConnections?.(); proxy.close(); });
@@ -76,11 +76,14 @@ test('reverse proxy end-to-end: any stack gets a working gate with zero code', a
   assert.match(await page.text(), /real content/);
 
   // 4) API / non-HTML requests pass through untouched
-  const api = await fetch(base + '/api/data', { headers: { accept: 'application/json' } });
+  const api = await fetch(base + '/api/data', { headers: { accept: 'application/json', cookie: passCookie } });
   assert.equal(api.status, 200);
   assert.deepEqual(await api.json(), { ok: true });
-  const echo = await fetch(base + '/api/echo', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'hello' });
-  assert.deepEqual(await echo.json(), { echo: 'hello', cookie: '' });
+  const echoRes = await fetch(base + '/api/echo', { method: 'POST', headers: { 'content-type': 'text/plain', cookie: passCookie }, body: 'hello' });
+  const echo = await echoRes.json();
+  assert.equal(echo.echo, 'hello');
+  assert.equal(echo.cookie, passCookie);
+  assert.equal(echo.host, `127.0.0.1:${proxyPort}`); // original Host is preserved for the upstream
 
   // 5) gate stats are served by the proxy itself
   const stats = await (await fetch(base + '/__powgate/stats')).json();
@@ -89,7 +92,7 @@ test('reverse proxy end-to-end: any stack gets a working gate with zero code', a
 });
 
 test('Express/Connect-style Node middleware gates HTML and forwards other requests', async (t) => {
-  const gate = new Gate({ secret: 'mw-test-secret-0123456789ab', difficulty: 3 });
+  const gate = new Gate({ secret: 'mw-test-secret-0123456789ab', difficulty: 3, adaptive: { shadow: false } });
   const mw = createNodeMiddleware(gate);
   const server = http.createServer((req, res) => {
     mw(req, res, () => {

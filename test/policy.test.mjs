@@ -34,7 +34,7 @@ test('guardrails: pass -> base; violations >= threshold -> max; disabled -> base
   const s = emptyArmsState(c);
   assert.deepEqual(recommendDifficulty({ hasPass: true, violations: 99 }, s, c, 0, Math.random), { difficulty: 4, reason: 'pass' });
   assert.deepEqual(recommendDifficulty({ hasPass: false, violations: 2 }, s, c, 0, Math.random), { difficulty: 5, reason: 'violations' });
-  const off = normalizeAdaptive({ enabled: false, base: 4, min: 4, max: 5 });
+  const off = normalizeAdaptive({ enabled: false, shadow: false, base: 4, min: 4, max: 5 });
   assert.equal(recommendDifficulty({ hasPass: false, violations: 0 }, emptyArmsState(off), off, 0, Math.random).difficulty, 4);
 });
 

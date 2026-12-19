@@ -1,202 +1,222 @@
 # adaptive-pow-gate
 
-**A drop-in proof-of-work gate for any website.** Zero dependencies, adaptive difficulty, and adapters for every common way to run a site: a one-command reverse proxy in front of any stack, Fetch/Workers wrappers, Express/Connect middleware, and Next.js route handlers.
-
 [![CI](https://github.com/DailyRhapsody/adaptive-pow-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/DailyRhapsody/adaptive-pow-gate/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-中文简介：本项目是一个零依赖的网站防爬「工作量证明」闸门，默认保护 HTML 页面、放行静态资源、搜索引擎与 RSS。三种接入方式：命令行反代（任何语言栈）、Fetch/Workers 包装、Node/Express/Next.js 中间件。默认固定难度 4（普通笔记本约 0.1 秒），可选自适应难度（Thompson 采样，默认 shadow 只记录）。详见下文。
+**An open-source proof-of-work gate for any website** — a small, dependency-free JavaScript library + CLI that sits in front of your pages, serves a tiny JavaScript proof-of-work challenge to clients that have not passed yet, and lets humans through in roughly 100 ms (difficulty 4) without cookies, accounts or CAPTCHAs.
+
+It is built for the small, self-hosted web: blogs, documentation sites, forums, WordPress sites, static sites and anyone tired of AI crawlers ignoring `robots.txt`.
+
+> **What it is and is not.** A PoW gate is a speed bump. It raises the cost of bulk HTML fetching for scripts that do not execute JavaScript. It does not stop a scraper that runs a real browser or a GPU solver, and it does not replace authentication, rate limits or monitoring. See [Limitations](#limitations).
 
 ## Why another proof-of-work gate?
 
-AI crawlers that ignore `robots.txt` are the problem; [Anubis](https://github.com/TecharoHQ/anubis) (25k★) proved a PoW interstitial works, but its issue tracker and field reports show the recurring friction:
+[Anubis](https://github.com/TecharoHQ/anubis) (about 25k GitHub stars in December 2026) proved that a PoW gate is useful: it is a single Go reverse proxy that reads a YAML policy and serves a challenge page to clients. That design leaves room for other deployments:
 
-- **Setup is ops-heavy** — it is a Go reverse proxy that needs YAML policy work; operators ask for "anubis for dummies", multi-service support, Caddy/Traefik modules, path rules, config dry-runs and better metrics.
-- **Difficulty scales badly for real visitors** — issues like *"Difficulty 5 takes 5 minutes"* and *"Difficulty scales very poorly"*; public solvers now solve a large fraction of requests (kernel.org reported about a third in 2026).
-- **No adaptive, evidence-based difficulty** — difficulty is a static policy choice, not something that reacts to failing IPs with guardrails.
+- **Non-Go stacks.** Anubis is a standalone Go binary. This project runs in Node.js, Cloudflare Workers, Deno, Bun, Express/Connect, Hono and Next.js, or as a zero-code Node reverse proxy for PHP/WordPress/static sites.
+- **Fixed difficulty.** Anubis picks a difficulty from rules you write. Here difficulty is a policy decision over two rungs (4 and 5) with guardrails; the adaptive controller is off by default, has a shadow (observe-only) mode, and can be turned on without changing the human experience unexpectedly.
+- **Offline replay.** `powgate sim` and `powgate check` let you inspect what a policy would do before pointing traffic at it.
+- **Small surface.** The core has zero npm dependencies and uses only Web-standard APIs (`crypto.subtle`, `Request`, `Response`, `URL`). The whole challenge page is self-contained.
 
-`adaptive-pow-gate` focuses on those gaps:
+Related reading: Anubis issue [#2087 "Difficulty 5 takes 5 minutes"](https://github.com/TecharoHQ/anubis/issues/2087), [#2048 "Challenge difficulty ranges"](https://github.com/TecharoHQ/anubis/issues/2048), [#1626 Caddy module](https://github.com/TecharoHQ/anubis/issues/1626), [#555 multiple services](https://github.com/TecharoHQ/anubis/issues/555), [#2185 external policy server](https://github.com/TecharoHQ/anubis/issues/2185).
 
-| | adaptive-pow-gate | Anubis | Cloudflare Bot/AI controls |
-|---|---|---|---|
-| Install | `npx github:...` one command, or middleware in 3 lines | Go reverse proxy + YAML policy | Hosted, domain on their edge |
-| Any stack | built-in reverse proxy | reverse proxy | — |
-| In-process adapters | Fetch/Workers, Express/Connect, Next.js, Hono | — | — |
-| Difficulty | fixed default 4; optional adaptive (shadow first) | fixed/rules per policy | managed |
-| Fail-safe defaults | HTML-only, good-bot allowlist, per-IP violations, rate limit | policy-defined | managed |
+## Quick start (30 seconds)
 
-Honest limits: PoW is a **speed bump, not a wall**. A determined scraper can run a JS solver (our own solver does ~0.7M hashes/s in Node). Pair it with robots/llms.txt, rate limits, and an allowlist of good bots; see [Limitations](#limitations).
-
-## Quick start
-
-### 1. Try the demo (no config, 30 seconds)
+Requirements: Node.js 20 or newer. The package is distributed from GitHub Releases (no npm account needed).
 
 ```bash
-git clone https://github.com/DailyRhapsody/adaptive-pow-gate.git
-cd adaptive-pow-gate
-node bin/powgate.js demo
-# open http://127.0.0.1:8787/protected  → challenge page → solves → origin content
-# compare http://127.0.0.1:8789/protected (origin, not gated)
+# 1. Try the demo: an origin on :8788 behind the gate on :8787
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 demo
+
+# Open http://127.0.0.1:8787/protected in a browser (slow, it challenges),
+# and compare with the origin: http://127.0.0.1:8788/protected (no gate).
+# Stats: http://127.0.0.1:8787/__powgate/stats
 ```
 
-### 2. Put it in front of any site (zero code)
+### Put it in front of your existing site (any language, zero code)
 
 ```bash
-POWGATE_SECRET='change-me-to-a-long-random-string' \
-node bin/powgate.js proxy --upstream http://127.0.0.1:3000 --port 8787
+export POWGATE_SECRET=$(openssl rand -hex 24)
+npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 proxy \
+  --upstream http://127.0.0.1:3000 --port 8787 --host 127.0.0.1
+# Point nginx/Caddy at 127.0.0.1:8787 and terminate TLS there.
 ```
 
-Now point nginx/Caddy/your load balancer at `127.0.0.1:8787` (recipes in [docs/adapters.md](docs/adapters.md)). Works for PHP/WordPress, Python, Go, static files — anything speaking HTTP. Multi-host upstreams use a policy file:
+Your site keeps running unchanged on port 3000. Only `GET`/`HEAD` HTML-like requests (anything without a static file extension or an allowed path) are challenged; POST/PUT/DELETE requests, static files, `robots.txt`, feeds, search-engine crawlers and feed readers pass through untouched.
 
-```json
-{
-  "upstreams": { "example.com": "http://127.0.0.1:3000", "blog.example.com": "http://127.0.0.1:4000" },
-  "gate": { "secret": "use-env-POWGATE_SECRET", "difficulty": 4 }
-}
-```
+**Behind nginx/Caddy:** configure `trustedProxies` in the policy file (or pass a custom `ipResolver` in library mode) so the gate reads the real client IP from `X-Forwarded-For` instead of seeing `127.0.0.1`. See [docs/adapters.md](docs/adapters.md#nginx-in-front-of-powgate-proxy).
+
+### Policy file
 
 ```bash
-POWGATE_SECRET=... node bin/powgate.js proxy --policy powgate.policy.json --port 8787
-node bin/powgate.js check --policy powgate.policy.json   # validate before deploying
+cp examples/powgate.policy.json my-policy.json
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 \
+  proxy --policy my-policy.json
 ```
 
-### 3. Embed it in your app
+`secret` is read from `POWGATE_SECRET` when set (the environment wins over the file). Never commit a real secret. Validate before deploying:
 
-**Cloudflare Workers / Deno / Bun / anything Fetch:**
-
-```js
-import { createFetchGate } from 'adaptive-pow-gate';
-
-const { wrap } = createFetchGate({ secret: env.POWGATE_SECRET, difficulty: 4 });
-export default { fetch: wrap((request) => new Response('<h1>Hello</h1>', { headers: { 'content-type': 'text/html' } })) };
+```bash
+POWGATE_SECRET=$(openssl rand -hex 24) npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 check --policy my-policy.json
 ```
 
-**Express / Connect / plain Node http:**
+`check` rejects unknown option names, wrong types, missing secret and placeholder secrets. Options that pass at startup do not fail later: a typo in a policy file fails the process, not an individual visitor.
 
-```js
-import { createNodeMiddleware } from 'adaptive-pow-gate';
-app.use(createNodeMiddleware({ secret: process.env.POWGATE_SECRET, difficulty: 4 }));
-```
+## Frameworks and runtimes
 
-**Next.js App Router** — the gate needs a verify endpoint:
+The core exposes `createFetchGate(options)` which returns `{ gate, handler, wrap }` working with the Web Fetch API. Ready-made adapters are exported from the same package — see [docs/adapters.md](docs/adapters.md) for runnable examples of each.
+
+| Runtime / framework | Import | Entry |
+|---|---|---|
+| Node reverse proxy CLI | `powgate proxy` | any HTTP site |
+| Cloudflare Workers / Deno / Bun | `createFetchGate` | `wrap(app)` or `handler(request, app)` |
+| Express / Connect | `createNodeMiddleware` | `app.use(...)` |
+| Plain Node `http` | `createNodeHandler` | `http.createServer(...)` |
+| Next.js App Router | `createFetchGate` + `createNextRouteHandlers` | `middleware.ts` + route handler |
+| Hono | `createHonoMiddleware` | `app.use('*', ...)` |
+
+### Next.js App Router (two files)
+
+Both files must use the **same** custom paths; the default gate endpoints are `/__powgate/*`.
 
 ```ts
 // app/api/powgate/[...path]/route.ts
 import { createNextRouteHandlers } from 'adaptive-pow-gate';
-export const { GET, POST } = createNextRouteHandlers({ secret: process.env.POWGATE_SECRET!, difficulty: 4 });
-```
 
-See [docs/adapters.md](docs/adapters.md) for the middleware snippet and multi-instance (Redis) setup.
-
-## How it works
-
-1. `GET` an HTML page without a pass cookie → the gate returns a small self-contained challenge page and sets an HttpOnly `powgate_seed` cookie (5 minutes, signed, bound to the client `/24` or `/48` subnet).
-2. The page's inline script solves `sha256(seedNonce + ":" + counter)` with `difficulty` leading zero hex digits, then `POST`s the counter to `/__powgate/verify`.
-3. The gate verifies the proof (one-time seed nonce), sets `powgate_pass` (HttpOnly, 7 days by default) and the page reloads into the real site.
-4. Static assets, non-HTML requests, allow-listed paths (`robots.txt`, `sitemap.xml`, feeds), known-good bots (search engines, RSS readers, link previews) and allow-listed IPs pass through untouched.
-
-### Difficulty
-
-- Default **4** (65,536 expected hashes; ~0.1s on a laptop, ~0.5s on a slow phone).
-- Range 2–6; **5 ≈ 16× harder (~1.5s)**, 6 ≈ 25s and not recommended for people.
-- The verifier uses the same zero-dependency synchronous SHA-256 as the client; measured in Node 24: **~0.69M hashes/s**, d4 average ≈ 95ms, d5 average ≈ 1.5s. The browser solver is time-sliced (12k hashes per tick) so the progress text keeps painting, and budgets 8× the expected work before showing a retry button.
-
-### Adaptive difficulty (optional, shadow by default)
-
-Adaptive starts **off**; `adaptive.shadow` records what the policy would pick without changing served difficulty. When enabled:
-
-```js
-createFetchGate({
-  secret,
+export const { GET, POST } = createNextRouteHandlers({
+  secret: process.env.POWGATE_SECRET!,
   difficulty: 4,
-  adaptive: {
-    enabled: true,        // false (default)
-    shadow: true,         // true = observe only; set false to serve learned difficulty
-    min: 4, max: 5,       // ladder around base
-    violationsToEscalate: 2,  // failed PoWs from the same IP → hardest rung for that IP only
-    cost: 0.1,            // reward penalty per rung above base
-    learnFromFailures: false, // off: failures are cheap to fake; don't let one host poison a shared subnet bucket
-  },
+  verifyPath: '/api/powgate/verify',
+  statsPath: '/api/powgate/stats',
+  metricsPath: '/api/powgate/metrics',
 });
 ```
 
-- Per-subnet-bucket Thompson sampling (Beta posteriors) over the ladder; priors favour the base difficulty.
-- Hard guardrails: valid pass never challenged; violations are counted **per IP hash** and only raise difficulty for that IP; one-hour cooldown after a raise; failures update shared arms only when you opt into `learnFromFailures`.
-- `powgate sim` prints an offline comparison table for synthetic populations (it is a toy model, not a field measurement).
+```ts
+// middleware.ts (Edge runtime, Web APIs only)
+import { NextResponse } from 'next/server';
+import { createFetchGate } from 'adaptive-pow-gate';
 
-## Observability
+const { wrap } = createFetchGate({
+  secret: process.env.POWGATE_SECRET!,
+  difficulty: 4,
+  verifyPath: '/api/powgate/verify',
+  statsPath: '/api/powgate/stats',
+  metricsPath: '/api/powgate/metrics',
+});
 
-- `GET /__powgate/stats` → JSON counters (`allowed`, `challenged`, `passed`, `failed`, `rateLimited`, per-difficulty histogram, shadow summary).
-- `GET /__powgate/metrics` → Prometheus text.
-- Set `adminToken` to require `X-Powgate-Token` on both endpoints (recommended in production).
-- Multi-instance: pass a `RedisStore` (Upstash-compatible REST, zero dependencies) so violations, rate limits and arm state are shared.
+export const middleware = wrap(() => NextResponse.next());
+export const config = { matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'] };
+```
 
-## Policy reference (most useful options)
+`middleware.ts` is what protects pages; the route handler answers the gate endpoints when the middleware hands them over. Each Edge isolate has its own in-memory counters — pass a shared `RedisStore` if you need consistent limits across instances.
 
-| option | default | meaning |
-|---|---|---|
-| `secret` | — (required, ≥16 chars) | HMAC key for seed/pass cookies and bucket hashing |
-| `difficulty` | `4` | base PoW difficulty (2–6) |
-| `adaptive` | `{ enabled: false }` | see above |
-| `protectHtmlOnly` | `true` | only `GET/HEAD` requests whose `Accept` includes `text/html` are challenged |
-| `allowPaths` | `/.well-known/`, `/robots.txt`, `/sitemap.xml`, feeds… | never challenged |
-| `denyPaths`, `denyIps`, `allowIps` | `[]` | explicit deny/allow (CIDR supported) |
-| `allowBots` | search engines, RSS readers, link previews | UA regex list allowed through |
-| `rateLimit` | `{ limit: 120, windowMs: 60000 }` | per-IP counter; `false` disables |
-| `verifyRateLimit` | `{ limit: 20, windowMs: 60000 }` | per-IP verify attempts |
-| `seedTtlMs` / `passTtlMs` | 5 min / 7 days | cookie lifetimes |
-| `bindSeedToSubnet` / `bindPassToSubnet` | `true` / `false` | bind seed (and optionally pass) to the client subnet |
-| `adminToken` | `null` | require header on stats/metrics |
-| `store` | `MemoryStore` | `new RedisStore({ url, token })` for multi-instance |
-| `ipResolver` | headers (`x-powgate-client-ip`, `cf-connecting-ip`, `x-real-ip`, `x-forwarded-for`) | override when your proxy sets a custom header |
+### Cloudflare Workers
 
-Full reference and security notes: [docs/policy.md](docs/policy.md).
+```js
+import { createFetchGate } from 'adaptive-pow-gate';
+
+let cached;
+const getGate = (env) => (cached ??= createFetchGate({
+  secret: env.POWGATE_SECRET,
+  difficulty: 4,
+  clientIpHeader: 'cf-connecting-ip', // Cloudflare overwrites this header with the real client IP
+}));
+
+export default {
+  fetch(request, env, ctx) {
+    return getGate(env).wrap(() => new Response('Hello from origin'))(request, env, ctx);
+  },
+};
+```
+
+In Workers, `clientIpHeader: 'cf-connecting-ip'` is how the gate learns the visitor IP (see [IP resolution](#ip-resolution)).
+
+## How it works
+
+1. A visitor requests a page and has no valid `powgate_pass` cookie.
+2. The gate returns a self-contained challenge page (language follows `Accept-Language`, English/Chinese included) and sets a short-lived, HMAC-signed `powgate_seed` cookie containing a random nonce, the chosen difficulty and an expiry.
+3. The browser runs a synchronous SHA-256 solver until the hash of `nonce:counter` starts with `difficulty` hex zeros (difficulty 4 expects 65,536 hashes ≈ 100 ms on a laptop; difficulty 5 expects 1,048,576 ≈ 1.5 s). Budget is 8× the expected hashes with a timeout message.
+4. The page POSTs the counter to `/__powgate/verify`. The server checks the proof, burns the seed nonce once (a replay returns 400), verifies the client is still in the same `/24` (IPv4) or `/48` (IPv6), and sets `powgate_pass` (HttpOnly, SameSite=Lax, 7 days by default).
+5. Later requests with a valid pass go straight through.
+
+Non-`GET`/`HEAD` requests are never inspected or gated; they are forwarded as-is.
+
+### Difficulty policy
+
+- Fixed mode (default): every challenge uses `difficulty` (default 4).
+- Optional adaptive controller: a small two-rung ladder (`base` and `base+1`, default 4 and 5). Rules with priority:
+  1. valid pass → allowed (never challenged);
+  2. that IP's failed PoW count reaches `violationsToEscalate` (default 2) → `max` for that IP only, violations are keyed by HMAC(IP);
+  3. otherwise Thompson-sample each rung of its subnet bucket's Beta arms minus `cost` per rung above base. A raise starts a `cooldownMs` window (default 1 h) during which the bandit cannot raise again.
+- `adaptive.enabled` defaults to `false`. When you pass an `adaptive` object it starts in `shadow` mode (`shadow: true` by default): recommendations and bucket statistics are recorded at `/__powgate/stats`, difficulty stays at base. Set `shadow: false` only after reading the shadow numbers.
+- `learnFromFailures` is off by default: PoW failures are cheap to fake and could push every neighbour on the same subnet bucket to the hardest rung. Escalation uses per-IP violations instead.
+- Persistent arm state uses `RedisStore` (Upstash-compatible REST) for multi-instance deployments; `MemoryStore` is single-process only.
+
+### IP resolution
+
+`clientIpHeader` defaults to `null`; `x-powgate-*` request headers sent by clients are always discarded.
+
+| Deployment | How the gate gets the IP |
+|---|---|
+| `powgate proxy` / Express middleware (direct) | TCP socket peer address |
+| `powgate proxy` / middleware behind nginx or Caddy on the same host | add `"trustedProxies": ["127.0.0.1", "::1"]` to the policy; then `X-Forwarded-For` (rightmost untrusted hop) is used |
+| Cloudflare Workers | `clientIpHeader: 'cf-connecting-ip'` (Cloudflare overwrites this header at its edge) |
+| Vercel / other platforms | set `clientIpHeader` to a header your platform overwrites (e.g. `x-real-ip`), or pass `ipResolver` |
+| Any other fetch deployment | pass `ipResolver(request)`; with neither set, all visitors share the `unknown` bucket |
+
+Configure a trusted proxy list only for proxies you control that overwrite or append to `X-Forwarded-For`; an untrusted client can send any header value.
+
+### Stats and metrics
+
+- `GET /__powgate/stats` — JSON counters (allowed, challenged, passed, failed, denied, rate limited, difficulty distribution, adaptive mode and shadow buckets). Set `adminToken` to require `X-Powgate-Token`.
+- `GET /__powgate/metrics` — Prometheus text format, same auth.
 
 ## CLI
 
-```text
-powgate demo   [--port 8787] [--difficulty 4]     local demo (origin + gated proxy)
-powgate proxy  --upstream <url> [--port 8787]    reverse proxy for any site
-               [--policy file.json] [--host 0.0.0.0]
-powgate sim                                      offline policy simulation table
-powgate check  --policy file.json                validate policy
-powgate solve  --nonce <hex> --difficulty <n>    test the solver
+```
+powgate demo   [--port 8787] [--difficulty 4]         Local demo (origin + gated proxy, in-memory)
+powgate proxy  --upstream <url> [--port 8787]        Reverse proxy in front of any site
+               [--policy file.json] [--host 127.0.0.1]
+powgate sim    [--difficulty 4|5]                    Offline policy simulation table
+powgate check  --policy file.json                    Validate a policy file
+powgate solve  --nonce <hex> --difficulty <n>        Solve a PoW locally (testing)
 ```
 
-## Limitations
+Environment: `POWGATE_SECRET` (required for proxy/check unless set in the policy file; generated automatically for `demo`). `powgate proxy` listens on `127.0.0.1` by default; expose it only through your TLS-terminating proxy.
 
-- **PoW is a speed bump.** It stops naive fetchers and raises bulk costs; a determined actor can solve it with any JS engine. It is not a substitute for auth, WAF rules or rate limits.
-- The built-in reverse proxy supports HTTP/1.1 request forwarding and streams responses; **WebSocket upgrade is not proxied** (terminate WebSockets at nginx/Caddy or your framework, or use the in-process adapters).
-- JSON policy validation (`powgate check`) covers structural checks; unknown keys are ignored for forward compatibility.
-- Adaptive learning is deliberately conservative: with `learnFromFailures: false` the bandit mostly rewards successful verifications, and abuse handling relies on per-IP violation escalation. Shadow mode logs process-locally (no cross-instance shadow table yet).
-- Default allowlist is UA-based (spoofable). Keep your real security in `dr_gate`-style pass cookies, rate limits and monitoring. Web Bot Auth / verified-bot IP lists are on the roadmap.
+`powgate sim` prints a table from **synthetic** populations (human, naive bot, smart bot) and models `learnFromFailures=true` to exercise the ladder. It is a teaching tool, not evidence about your traffic.
 
-## Installing without npm registry
+## Configuration reference
 
-This package is distributed from GitHub (not npm registry). Install a release tag:
+Full table, cookie formats, policy semantics and threat model: [docs/policy.md](docs/policy.md).
+
+Common options: `secret`, `difficulty`, `adaptive`, `seedTtlMs`, `passTtlMs`, `bindSeedToSubnet`, `bindPassToSubnet`, `verifyPath`, `statsPath`, `metricsPath`, `adminToken`, `protectHtmlOnly`, `allowPaths`, `denyPaths`, `allowBots`, `allowExtensions`, `allowIps`, `denyIps`, `trustedProxies`, `clientIpHeader`, `secureCookies`, `rateLimit`, `verifyRateLimit`, `locale`, `siteName`, `store`.
+
+### Limitations
+
+- PoW only raises cost for clients that do not solve it efficiently. Real browsers, headless browsers, GPU solvers and paid CAPTCHA farms are not stopped.
+- Only `GET`/`HEAD` are challenged and rate-limited. POSTs, logins, comment submissions and JSON APIs are forwarded untouched; protect them with your app's auth and edge limits.
+- `protectHtmlOnly` means "skip static extensions and `allowPaths`", not "look at the `Accept` header". `Accept` is never trusted for bypass. JSON APIs served under the same origin get the challenge page unless you add them to `allowPaths` or the client carries a pass cookie.
+- `allowBots` relies on `User-Agent`, which is spoofable. Use `allowIps` or your CDN's verified-bot signals when that matters.
+- `allowIps`/`denyIps`/`trustedProxies` match IPv4 and IPv6 CIDRs (including IPv4-mapped `::ffff:` addresses).
+- A misconfigured policy fails at startup (`validateGateOptions` throws). If the store errors at runtime while deciding, the gate fails open (lets the request through) to avoid locking visitors out; `/__powgate/verify` responds 503 on gate errors.
+- `secureCookies: 'auto'` sets `Secure` when the request URL is HTTPS or when a trusted proxy reports `X-Forwarded-Proto: https`.
+
+## Install without npx
 
 ```bash
+git clone https://github.com/DailyRhapsody/adaptive-pow-gate.git
+cd adaptive-pow-gate && npm test        # zero dependencies; Node 20+
+# or as a dependency in your project:
 npm install github:DailyRhapsody/adaptive-pow-gate#v1.0.0
 ```
 
-or use it without installing (reverse proxy):
+## Development
 
 ```bash
-npx -y github:DailyRhapsody/adaptive-pow-gate#v1.0.0 demo
+npm test        # node --test (no dependencies)
+npm run sim     # offline policy simulation
+npm run check   # validate the example policy
 ```
 
-## Development & releases
-
-```bash
-npm test                                 # node --test, zero dependencies, includes proxy e2e
-node bin/powgate.js sim                  # offline policy simulation
-node bin/powgate.js check --policy examples/powgate.policy.json
-```
-
-- `CHANGELOG.md` records every release; releases are tagged `vX.Y.Z` and published as GitHub Releases (see [CONTRIBUTING.md](CONTRIBUTING.md) for the bump/tag steps).
-- CI runs `npm test` on Node 20, 22 and 24.
-- Code map: `src/gate.js` (core), `src/policy.js` (difficulty policy), `src/challenge.js` (HTML + browser solver), `src/sha256.js` (solver/verifier), `src/store.js` (memory/Redis), `src/adapters.js` (fetch/Node/Next/Hono), `src/proxy.js` (reverse proxy), `bin/powgate.js` (CLI).
-
-## License
-
-MIT © 2026 DailyRhapsody
+Release process and contribution rules: [CONTRIBUTING.md](CONTRIBUTING.md). Security reports: see [SECURITY.md](SECURITY.md). Changelog: [CHANGELOG.md](CHANGELOG.md). License: MIT.

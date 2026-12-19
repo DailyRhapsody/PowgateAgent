@@ -1,22 +1,23 @@
 /**
  * Difficulty policy: Thompson sampling over a small ladder of PoW difficulties,
  * with hard guardrails (see README "How difficulty is chosen").
- *
  * Pure functions, no I/O. State shape: { arms: { "4": [alpha, beta], ... }, raisedAt }
  */
 
 export const DEFAULT_ADAPTIVE = {
   enabled: false,
-  shadow: false,
+  /** When adaptive is enabled (or for observation), default to shadow=true so a
+   *  misconfigured deploy observes before it changes any visitor's difficulty. */
+  shadow: true,
   min: 4,
   max: 5,
   base: 4,
   violationsToEscalate: 2,
   cost: 0.1,
   cooldownMs: 60 * 60 * 1000,
-  /** Learn from PoW failures. Off by default: failures are cheap for attackers to
-   *  generate and would let one host push every neighbour sharing the subnet bucket
-   *  to the hardest difficulty. Escalation uses per-IP violations instead. */
+  /** Learn from PoW failures. Off: failures are cheap for attackers to fake and
+   *  would let one host push every neighbour sharing the subnet bucket to the
+   *  hardest difficulty. Escalation uses per-IP violations instead. */
   learnFromFailures: false,
 };
 
@@ -28,13 +29,16 @@ export function clampDifficulty(d, min = 2, max = 6) {
 
 export function normalizeAdaptive(input = {}) {
   const cfg = { ...DEFAULT_ADAPTIVE, ...input };
+  cfg.enabled = cfg.enabled === true;
+  cfg.shadow = cfg.shadow !== false;
   cfg.base = clampDifficulty(cfg.base, 2, 6);
   cfg.max = clampDifficulty(cfg.max, cfg.base, 6);
   cfg.min = clampDifficulty(cfg.min, 2, cfg.base);
   const rawV = Number(cfg.violationsToEscalate);
   cfg.violationsToEscalate = Math.max(1, Math.round(Number.isFinite(rawV) ? rawV : 2));
-  cfg.cost = Number.isFinite(Number(cfg.cost)) ? Math.max(0, Number(cfg.cost)) : 0.2;
+  cfg.cost = Number.isFinite(Number(cfg.cost)) ? Math.max(0, Number(cfg.cost)) : 0.1;
   cfg.cooldownMs = Math.max(0, Number(cfg.cooldownMs) || 0);
+  cfg.learnFromFailures = cfg.learnFromFailures === true;
   return cfg;
 }
 
@@ -72,8 +76,8 @@ export function normalizeArmsState(raw, cfg) {
   return out;
 }
 
+/** Reward penalty per rung above base (negative for rungs below base). */
 export function armCost(d, cfg) {
-  // Higher difficulty costs the visitor; lower than base is mildly rewarded.
   return cfg.cost * (d - cfg.base);
 }
 
@@ -104,17 +108,10 @@ export function sampleBeta(alpha, beta, rng) {
   return x + y > 0 ? x / (x + y) : 0.5;
 }
 
-/**
- * @param {{hasPass:boolean, violations:number}} features
- * @param {{arms:Record<string,[number,number]>, raisedAt:number}} state
- * @param {object} cfg normalized adaptive config
- * @param {number} nowMs
- * @param {() => number} rng
- */
 export function recommendDifficulty(features, state, cfg, nowMs, rng) {
   if (features.hasPass) return { difficulty: cfg.base, reason: 'pass' };
   if (features.violations >= cfg.violationsToEscalate) return { difficulty: cfg.max, reason: 'violations' };
-  if (!cfg.enabled) return { difficulty: cfg.base, reason: 'disabled' };
+  if (!cfg.enabled && !cfg.shadow) return { difficulty: cfg.base, reason: 'disabled' };
 
   let best = cfg.base;
   let bestValue = -Infinity;
@@ -129,10 +126,6 @@ export function recommendDifficulty(features, state, cfg, nowMs, rng) {
   return { difficulty: best, reason: best === cfg.base ? 'baseline' : 'bandit' };
 }
 
-/**
- * Update arms with one outcome.
- * success: reward = 1 - max(0, cost(d)); failure: reward 0.
- */
 export function applyOutcome(state, difficulty, success, cfg, nowMs) {
   const d = clampDifficulty(difficulty, 2, 6);
   const next = normalizeArmsState(state, cfg);

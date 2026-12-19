@@ -7,6 +7,7 @@ app.use(createNodeMiddleware({
   secret: process.env.POWGATE_SECRET,
   difficulty: 4,
   adminToken: process.env.POWGATE_ADMIN_TOKEN,
+  trustedProxies: ['127.0.0.1', '::1'],
   rateLimit: { limit: 120, windowMs: 60_000 },
 }));
 

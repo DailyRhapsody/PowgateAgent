@@ -4,13 +4,15 @@
  * Node 20+, Cloudflare Workers, Deno, Bun and edge runtimes.
  */
 
-import { solvePow, verifyPow } from './sha256.js';
+import { verifyPow } from './sha256.js';
 import {
   applyOutcome, clampDifficulty, emptyArmsState, normalizeAdaptive,
   normalizeArmsState, recommendDifficulty,
 } from './policy.js';
 import { renderChallengePage, pickLocale } from './challenge.js';
 import { MemoryStore } from './store.js';
+
+export const kPeerIp = Symbol.for('powgate.peerIp');
 
 export const DEFAULT_ALLOW_PATHS = [
   '/.well-known/', '/robots.txt', '/favicon.ico', '/favicon.svg', '/sitemap.xml',
@@ -19,7 +21,7 @@ export const DEFAULT_ALLOW_PATHS = [
 
 export const DEFAULT_ALLOW_BOTS = [
   'googlebot', 'bingbot', 'duckduckbot', 'baiduspider', 'yandexbot', 'applebot',
-  'feedfetcher', 'feedly', 'inoreader', 'netnewswire', 'newsblur', 'miniflux', 'rss',
+  'feedfetcher', 'feedly', 'inoreader', 'netnewswire', 'newsblur', 'miniflux',
   'telegrambot', 'slackbot', 'slack-imgproxy', 'twitterbot', 'facebookexternalhit',
   'linkedinbot', 'whatsapp', 'discordbot', 'pinterestbot', 'redditbot',
 ];
@@ -29,6 +31,16 @@ export const DEFAULT_ALLOW_EXTENSIONS = [
   '.avif', '.woff', '.woff2', '.ttf', '.otf', '.mp4', '.webm', '.mp3', '.ogg', '.pdf',
   '.zip', '.gz', '.br', '.txt', '.xml', '.json', '.wasm',
 ];
+
+export const ALLOWED_OPTIONS = new Set([
+  'secret', 'difficulty', 'adaptive', 'store', 'seedTtlMs', 'passTtlMs',
+  'bindSeedToSubnet', 'bindPassToSubnet', 'passCookie', 'seedCookie',
+  'verifyPath', 'statsPath', 'metricsPath', 'adminToken', 'protectHtmlOnly',
+  'allowPaths', 'denyPaths', 'allowBots', 'allowExtensions', 'allowIps', 'denyIps',
+  'rateLimit', 'verifyRateLimit', 'violationWindowSeconds', 'armsTtlSeconds',
+  'locale', 'siteName', 'clock', 'rng', 'ipResolver', 'trustedProxies',
+  'clientIpHeader', 'secureCookies',
+]);
 
 const enc = new TextEncoder();
 
@@ -59,8 +71,22 @@ function safeEqual(a, b) {
   return diff === 0;
 }
 
-function b64encode(str) { return btoa(str); }
-function b64decode(str) { return atob(str); }
+// ---- base64url (UTF-8 safe) ----
+
+function b64urlEncode(str) {
+  const bytes = enc.encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecode(s) {
+  const pad = s.length % 4 ? '='.repeat(4 - (s.length % 4)) : '';
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
 
 export function parseCookies(header) {
   const out = {};
@@ -84,66 +110,140 @@ function serializeCookie(name, value, { maxAge, httpOnly = true, sameSite = 'Lax
   return s;
 }
 
-function ipSubnet(ip) {
-  const raw = String(ip || '').trim();
-  if (!raw || raw === 'unknown') return 'unknown';
-  const mapped = raw.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  const v4 = mapped ? mapped[1] : raw;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) {
-    const p = v4.split('.').map(Number);
-    if (p.every((n) => n >= 0 && n <= 255)) return `v4:${p[0]}.${p[1]}.${p[2]}.0/24`;
-  }
-  if (v4.includes(':')) {
-    const parts = v4.split('::');
-    const head = parts[0] ? parts[0].split(':') : [];
-    const tail = parts.length > 1 && parts[1] ? parts[1].split(':') : [];
-    const fill = Math.max(0, 8 - head.length - tail.length);
-    const segs = [...head, ...Array(fill).fill('0'), ...tail].map((s) => (parseInt(s || '0', 16) || 0).toString(16));
-    if (segs.length === 8) return `v6:${segs[0]}:${segs[1]}:${segs[2]}::/48`;
-  }
-  return 'unknown';
+// ---- IP helpers (IPv4, IPv6, IPv4-mapped IPv6, CIDR) ----
+
+export function normalizeIp(input) {
+  let ip = String(input || '').trim();
+  const mapped = ip.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i);
+  if (mapped) ip = mapped[1];
+  if (ip.startsWith('[') && ip.endsWith(']')) ip = ip.slice(1, -1);
+  return ip;
 }
 
-function ipInCidr(ip, cidr) {
-  const [range, bitsRaw] = String(cidr).split('/');
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(range) && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
-    const bits = bitsRaw === undefined ? 32 : Number(bitsRaw);
-    const toInt = (a) => a.split('.').reduce((acc, n) => ((acc << 8) | Number(n)) >>> 0, 0);
-    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-    return (toInt(ip) & mask) === (toInt(range) & mask);
+function ipv4ToInt(ip) {
+  const p = ip.split('.');
+  if (p.length !== 4) return null;
+  let n = 0;
+  for (const part of p) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const v = Number(part);
+    if (v > 255) return null;
+    n = (n * 256) + v;
   }
-  if (range.includes(':') && ip.includes(':')) {
-    const bits = bitsRaw === undefined ? 128 : Number(bitsRaw);
-    const norm = (a) => ipSubnet(a).replace(/^v6:/, '').replace('::/48', '').split(':').map((x) => parseInt(x, 16) || 0);
-    const ra = norm(range), ia = norm(ip);
-    let remaining = bits;
-    for (let i = 0; i < 3 && remaining > 0; i++) {
-      const take = Math.min(16, remaining);
-      const mask = take === 16 ? 0xffff : ((0xffff << (16 - take)) & 0xffff);
-      if ((ra[i] & mask) !== (ia[i] & mask)) return false;
-      remaining -= take;
+  return n >>> 0;
+}
+
+function ipv6ToBigInt(ip) {
+  if (!ip.includes(':')) return null;
+  const [left, right] = ip.includes('::') ? ip.split('::') : [ip, null];
+  const lp = left ? left.split(':') : [];
+  const rp = right ? right.split(':') : [];
+  if (right === null && lp.length !== 8) return null;
+  const groups = [...lp, ...Array(Math.max(0, 8 - lp.length - rp.length)).fill('0'), ...rp];
+  if (groups.length !== 8) return null;
+  let v = 0n;
+  for (let g of groups) {
+    if (g.includes('.')) {
+      const n = ipv4ToInt(g);
+      if (n === null) return null;
+      v = (v << 32n) | BigInt(n);
+      continue;
     }
-    return remaining <= 0;
+    if (g === '') g = '0';
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    v = (v << 16n) | BigInt(parseInt(g, 16));
+  }
+  return v;
+}
+
+export function ipInCidr(ipRaw, cidrRaw) {
+  const ip = normalizeIp(ipRaw);
+  let range = String(cidrRaw || '').trim();
+  let bitsRaw = null;
+  if (range.includes('/')) {
+    const parts = range.split('/');
+    range = normalizeIp(parts[0]);
+    bitsRaw = Number(parts[1]);
+  }
+  const v4ip = ipv4ToInt(ip);
+  const v4range = ipv4ToInt(range);
+  if (v4ip !== null && v4range !== null) {
+    const bits = bitsRaw === null ? 32 : bitsRaw;
+    if (!Number.isInteger(bits) || bits < 0 || bits > 32) return false;
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    return (v4ip & mask) === (v4range & mask);
+  }
+  const v6ip = ipv6ToBigInt(ip);
+  const v6range = ipv6ToBigInt(range);
+  if (v6ip !== null && v6range !== null) {
+    const bits = bitsRaw === null ? 128 : bitsRaw;
+    if (!Number.isInteger(bits) || bits < 0 || bits > 128) return false;
+    if (bits === 0) return true;
+    const shift = BigInt(128 - bits);
+    return (v6ip >> shift) === (v6range >> shift);
   }
   return false;
 }
 
+export function ipSubnet(ipRaw) {
+  const ip = normalizeIp(ipRaw);
+  if (!ip || ip === 'unknown') return 'unknown';
+  const v4 = ipv4ToInt(ip);
+  if (v4 !== null) {
+    const p = ip.split('.');
+    return `v4:${p[0]}.${p[1]}.${p[2]}.0/24`;
+  }
+  const v6 = ipv6ToBigInt(ip);
+  if (v6 !== null) {
+    const g1 = (v6 >> 112n) & 0xffffn;
+    const g2 = (v6 >> 96n) & 0xffffn;
+    const g3 = (v6 >> 80n) & 0xffffn;
+    return `v6:${g1.toString(16)}:${g2.toString(16)}:${g3.toString(16)}::/48`;
+  }
+  return 'unknown';
+}
+
 function asRegex(v) {
-  return v instanceof RegExp ? v : new RegExp(String(v), 'i');
+  if (v instanceof RegExp) {
+    const flags = v.flags.replace(/[gy]/g, '');
+    return new RegExp(v.source, flags);
+  }
+  return new RegExp(String(v), 'i');
+}
+
+export function validateGateOptions(options) {
+  const errors = [];
+  if (!options || typeof options !== 'object') return ['options must be an object'];
+  for (const k of Object.keys(options)) {
+    if (!ALLOWED_OPTIONS.has(k)) errors.push(`unknown option: ${k}`);
+  }
+  if (typeof options.secret !== 'string' || options.secret.length < 16) errors.push('secret must be a string of at least 16 characters');
+  if (options.secret && /replace-with|change-me|use-env/i.test(options.secret)) errors.push('secret looks like a placeholder');
+  if (options.difficulty !== undefined && (typeof options.difficulty !== 'number' || !Number.isFinite(options.difficulty))) errors.push('difficulty must be a number');
+  if (options.adaptive !== undefined && (typeof options.adaptive !== 'object' || options.adaptive === null)) errors.push('adaptive must be an object');
+  for (const key of ['allowPaths', 'denyPaths', 'allowBots', 'allowExtensions', 'allowIps', 'denyIps', 'trustedProxies']) {
+    if (options[key] !== undefined && !Array.isArray(options[key])) errors.push(`${key} must be an array`);
+  }
+  for (const key of ['rateLimit', 'verifyRateLimit']) {
+    if (options[key] !== undefined && options[key] !== false && (typeof options[key] !== 'object' || options[key] === null)) errors.push(`${key} must be an object or false`);
+  }
+  for (const key of ['allowPaths', 'allowIps', 'denyIps', 'trustedProxies', 'denyPaths']) {
+    if (Array.isArray(options[key]) && options[key].some((p) => typeof p !== 'string')) errors.push(`${key} entries must be strings`);
+  }
+  if (options.secureCookies !== undefined && !['auto', true, false].includes(options.secureCookies)) errors.push('secureCookies must be true, false or "auto"');
+  return errors;
 }
 
 export class Gate {
   constructor(options = {}) {
-    if (typeof options.secret !== 'string' || options.secret.length < 16) {
-      throw new Error('powgate: `secret` must be a string of at least 16 characters');
-    }
+    const errors = validateGateOptions(options);
+    if (errors.length) throw new Error(`powgate: invalid options — ${errors.join('; ')}`);
     this.secret = options.secret;
-    this.difficulty = clampDifficulty(options.difficulty ?? 4, 2, 6);
     this.adaptive = normalizeAdaptive({
-      base: this.difficulty,
+      base: options.difficulty ?? 4,
       ...(options.adaptive || {}),
-      min: options.adaptive?.min ?? this.difficulty,
-      max: options.adaptive?.max ?? Math.min(6, this.difficulty + 1),
+      min: options.adaptive?.min ?? (options.difficulty ?? 4),
+      max: options.adaptive?.max ?? Math.min(6, (options.difficulty ?? 4) + 1),
     });
     this.difficulty = this.adaptive.base;
     this.store = options.store || new MemoryStore();
@@ -167,6 +267,9 @@ export class Gate {
     this.allowExtensions = (options.allowExtensions ?? DEFAULT_ALLOW_EXTENSIONS).map((s) => String(s).toLowerCase());
     this.allowIps = options.allowIps ?? [];
     this.denyIps = options.denyIps ?? [];
+    this.trustedProxies = options.trustedProxies ?? [];
+    this.clientIpHeader = options.clientIpHeader ?? null;
+    this.secureCookies = options.secureCookies ?? 'auto';
 
     this.rateLimit = options.rateLimit === false ? false : { limit: 120, windowMs: 60_000, ...(options.rateLimit || {}) };
     this.verifyRateLimit = options.verifyRateLimit === false ? false : { limit: 20, windowMs: 60_000, ...(options.verifyRateLimit || {}) };
@@ -179,6 +282,7 @@ export class Gate {
     this.rng = options.rng ?? Math.random;
     this.ipResolver = options.ipResolver ?? null;
 
+    this._usedNonces = new Set(); // store-outage fallback for one-time seeds (per instance)
     this.stats = {
       allowed: 0, challenged: 0, passed: 0, failed: 0, denied: 0, rateLimited: 0,
       difficulties: {}, shadow: new Map(),
@@ -188,7 +292,7 @@ export class Gate {
   // ---------- tokens & cookies ----------
 
   async signToken(kind, payload) {
-    const body = b64encode(JSON.stringify(payload));
+    const body = b64urlEncode(JSON.stringify(payload));
     const sig = await hmacHex(this.secret, `${kind}:${body}`);
     return `${body}.${sig}`;
   }
@@ -201,21 +305,55 @@ export class Gate {
     const expected = await hmacHex(this.secret, `${kind}:${body}`);
     if (!safeEqual(sig, expected)) return null;
     let payload;
-    try { payload = JSON.parse(b64decode(body)); } catch { return null; }
+    try { payload = JSON.parse(b64urlDecode(body)); } catch { return null; }
     if (!payload || typeof payload !== 'object') return null;
     if (typeof payload.e !== 'number' || payload.e <= this.clock()) return null;
     return payload;
   }
 
   resolveIp(request) {
-    if (this.ipResolver) return String(this.ipResolver(request) || 'unknown');
-    const h = request.headers;
-    const v = h.get('x-powgate-client-ip')
-      || h.get('cf-connecting-ip')
-      || h.get('x-real-ip')
-      || (h.get('x-forwarded-for') || '').split(',')[0].trim()
-      || 'unknown';
-    return v;
+    if (this.ipResolver) return normalizeIp(String(this.ipResolver(request) || 'unknown'));
+    // Peer symbol is only set by our own Node helpers on a freshly-created Request,
+    // never from a client-controlled header.
+    const peerRaw = request[kPeerIp];
+    const peer = peerRaw ? normalizeIp(String(peerRaw)) : null;
+    if (peer) {
+      const trusted = this.trustedProxies.some((c) => ipInCidr(peer, c));
+      if (trusted) {
+        if (this.clientIpHeader) {
+          const v = request.headers.get(this.clientIpHeader);
+          if (v) return normalizeIp(v.split(',')[0].trim());
+        }
+        const xff = (request.headers.get('x-forwarded-for') || '').split(',').map((s) => s.trim()).filter(Boolean);
+        for (let i = xff.length - 1; i >= 0; i--) {
+          const cand = normalizeIp(xff[i]);
+          if (!this.trustedProxies.some((c) => ipInCidr(cand, c))) return cand;
+        }
+        if (xff.length) return normalizeIp(xff[0]);
+      }
+      return peer;
+    }
+    if (this.clientIpHeader) {
+      const v = request.headers.get(this.clientIpHeader);
+      if (v) return normalizeIp(v.split(',')[0].trim());
+    }
+    return 'unknown';
+  }
+
+  isSecureRequest(request) {
+    if (this.secureCookies === true) return true;
+    if (this.secureCookies === false) return false;
+    try {
+      if (new URL(request.url).protocol === 'https:') return true;
+    } catch { /* ignore */ }
+    const peerRaw = request[kPeerIp];
+    if (peerRaw) {
+      const peer = normalizeIp(String(peerRaw));
+      if (this.trustedProxies.some((c) => ipInCidr(peer, c))) {
+        return (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https';
+      }
+    }
+    return false;
   }
 
   async hashId(value) {
@@ -236,10 +374,6 @@ export class Gate {
     return true;
   }
 
-  /**
-   * Decide what to do with a request. Returns:
-   *  { action: 'allow'|'challenge'|'deny'|'rate-limit', reason, difficulty?, bucket?, ip? }
-   */
   async decide(request) {
     const url = new URL(request.url, 'http://powgate.local');
     const pathname = url.pathname;
@@ -258,11 +392,10 @@ export class Gate {
     if (ua && this.allowBots.some((re) => re.test(ua))) return { action: 'allow', reason: 'bot-allow', ip };
 
     if (this.protectHtmlOnly) {
-      const accept = request.headers.get('accept') || '';
-      const ext = pathname.includes('.') ? pathname.slice(pathname.lastIndexOf('.')).toLowerCase() : '';
-      if (!accept.includes('text/html') || this.allowExtensions.includes(ext)) {
-        return { action: 'allow', reason: 'not-html', ip };
-      }
+      // Client-declared Accept is never trusted for bypass; only static asset
+      // extensions (plus allowPaths above) are skipped.
+      const ext = pathname.includes('.') && !pathname.endsWith('/') ? pathname.slice(pathname.lastIndexOf('.')).toLowerCase() : '';
+      if (ext && this.allowExtensions.includes(ext)) return { action: 'allow', reason: 'static', ip };
     }
 
     const bucket = await this.hashId(ipSubnet(ip));
@@ -277,17 +410,22 @@ export class Gate {
     const arms = armsRaw ? normalizeArmsState(armsRaw, this.adaptive) : emptyArmsState(this.adaptive);
     const rec = recommendDifficulty({ hasPass: false, violations }, arms, this.adaptive, this.clock(), this.rng);
 
-    if (this.adaptive.shadow || !this.adaptive.enabled) {
-      // Shadow/observation mode: record what the policy would pick, but serve base difficulty.
-      const prev = this.stats.shadow.get(bucket) || { count: 0, higher: 0, reasons: {} };
-      prev.count += 1;
-      if (rec.difficulty > this.adaptive.base) prev.higher += 1;
-      prev.reasons[rec.reason] = (prev.reasons[rec.reason] || 0) + 1;
-      prev.lastRec = rec.difficulty;
-      prev.lastReason = rec.reason;
-      this.stats.shadow.set(bucket, prev);
+    if (this.adaptive.shadow) {
+      if (this.stats.shadow.size < 5000 || this.stats.shadow.has(bucket)) {
+        const prev = this.stats.shadow.get(bucket) || { count: 0, higher: 0, reasons: {} };
+        prev.count += 1;
+        if (rec.difficulty > this.adaptive.base) prev.higher += 1;
+        prev.reasons[rec.reason] = (prev.reasons[rec.reason] || 0) + 1;
+        prev.lastRec = rec.difficulty;
+        prev.lastReason = rec.reason;
+        this.stats.shadow.set(bucket, prev);
+      }
       this.stats.challenged += 1;
-      return { action: 'challenge', reason: this.adaptive.enabled ? 'shadow' : 'disabled', difficulty: this.adaptive.base, ip, bucket };
+      return { action: 'challenge', reason: 'shadow', difficulty: this.adaptive.base, ip, bucket };
+    }
+    if (!this.adaptive.enabled) {
+      this.stats.challenged += 1;
+      return { action: 'challenge', reason: 'baseline', difficulty: this.adaptive.base, ip, bucket };
     }
 
     this.stats.challenged += 1;
@@ -301,10 +439,9 @@ export class Gate {
     const difficulty = clampDifficulty(decision.difficulty ?? this.difficulty, 2, 6);
     const now = this.clock();
     const nonce = randomHex(12);
-    let acceptLang = '';
-    try { acceptLang = request.headers.get('accept-language') || ''; } catch {}
+    const acceptLang = request.headers.get('accept-language') || '';
     const locale = this.locale === 'auto' ? pickLocale(acceptLang) : this.locale;
-    const secure = request.url?.startsWith('https://') || false;
+    const secure = this.isSecureRequest(request);
     const html = renderChallengePage({
       nonce, difficulty, verifyPath: this.verifyPath, locale, siteName: this.siteName,
     });
@@ -337,9 +474,13 @@ export class Gate {
     }
     const ip = this.resolveIp(request);
     if (this.verifyRateLimit) {
-      const key = `vrl:${await this.hashId(ip)}`;
-      const count = await this.store.incr(key, Math.ceil(this.verifyRateLimit.windowMs / 1000));
-      if (count > this.verifyRateLimit.limit) return json({ error: 'too many attempts' }, 429, { 'retry-after': '60' });
+      try {
+        const key = `vrl:${await this.hashId(ip)}`;
+        const count = await this.store.incr(key, Math.ceil(this.verifyRateLimit.windowMs / 1000));
+        if (count > this.verifyRateLimit.limit) {
+          return json({ error: 'too many attempts' }, 429, { 'retry-after': String(Math.ceil(this.verifyRateLimit.windowMs / 1000)) });
+        }
+      } catch { /* store outage must not block verification */ }
     }
 
     const cookies = parseCookies(request.headers.get('cookie'));
@@ -355,29 +496,48 @@ export class Gate {
 
     if (!verifyPow(seed.n, counter, seed.d)) {
       this.stats.failed += 1;
-      const vkey = `viol:${await this.hashId(ip)}`;
-      await this.store.incr(vkey, this.violationWindowSeconds);
+      try {
+        const vkey = `viol:${await this.hashId(ip)}`;
+        await this.store.incr(vkey, this.violationWindowSeconds);
+      } catch { /* ignore */ }
       if (this.adaptive.enabled) {
-        const bucket = await this.hashId(ipSubnet(ip));
-        await this.updateArms(bucket, seed.d, false);
+        try {
+          const bucket = await this.hashId(ipSubnet(ip));
+          await this.updateArms(bucket, seed.d, false);
+        } catch { /* ignore */ }
       }
       return json({ error: 'invalid proof of work', difficulty: seed.d }, 400);
     }
 
-    this.stats.passed += 1;
-    // One-time seed nonce: a solved proof cannot be replayed to mint more passes.
+    // One-time seed nonce: healthy store uses SET NX; on store error fall back to
+    // an in-process Set so a solved proof still cannot be replayed in this instance.
+    let fresh = true;
     try {
-      const fresh = await this.store.set(`used:${seed.n}`, '1', { nx: true, ex: Math.max(300, Math.ceil(this.seedTtlMs / 1000)) });
-      if (fresh === null) return json({ error: 'seed already used', retry: true }, 400);
-    } catch { /* store errors must not block a valid pass */ }
+      const res = await this.store.set(`used:${seed.n}`, '1', { nx: true, ex: Math.max(300, Math.ceil(this.seedTtlMs / 1000)) });
+      fresh = res !== null;
+    } catch {
+      if (this._usedNonces.has(seed.n)) fresh = false;
+      else {
+        this._usedNonces.add(seed.n);
+        if (this._usedNonces.size > 10_000) {
+          const first = this._usedNonces.values().next().value;
+          this._usedNonces.delete(first);
+        }
+      }
+    }
+    if (!fresh) return json({ error: 'seed already used', retry: true }, 400);
+
+    this.stats.passed += 1;
     if (this.adaptive.enabled) {
-      const bucket = await this.hashId(ipSubnet(ip));
-      await this.updateArms(bucket, seed.d, true);
+      try {
+        const bucket = await this.hashId(ipSubnet(ip));
+        await this.updateArms(bucket, seed.d, true);
+      } catch { /* ignore */ }
     }
     const now = this.clock();
     const passPayload = { e: now + this.passTtlMs, r: randomHex(8), b: this.bindPassToSubnet ? await this.hashId(ipSubnet(ip)) : '' };
     const passToken = await this.signToken('pass', passPayload);
-    const secure = request.url?.startsWith('https://') || false;
+    const secure = this.isSecureRequest(request);
     const res = json({ ok: true }, 200);
     res.headers.append('set-cookie', serializeCookie(this.passCookie, passToken, { maxAge: Math.ceil(this.passTtlMs / 1000), secure }));
     res.headers.append('set-cookie', serializeCookie(this.seedCookie, '', { maxAge: 0, secure }));
@@ -396,7 +556,6 @@ export class Gate {
     } catch { /* fail-open: adaptive stats must never block access */ }
   }
 
-  /** Handle /__powgate/* endpoints; returns null when the request is not ours. */
   async handleEndpoint(request) {
     const url = new URL(request.url, 'http://powgate.local');
     if (url.pathname === this.verifyPath) return this.verify(request);
@@ -413,9 +572,10 @@ export class Gate {
   statsJson() {
     const shadow = { buckets: this.stats.shadow.size, higher: 0, reasons: {} };
     for (const rec of this.stats.shadow.values()) {
-      if (rec.lastRec > this.adaptive.base) shadow.higher += 1;
+      if ((rec.lastRec ?? 0) > this.adaptive.base) shadow.higher += 1;
       for (const [k, n] of Object.entries(rec.reasons)) shadow.reasons[k] = (shadow.reasons[k] || 0) + n;
     }
+    const mode = this.adaptive.shadow ? 'shadow' : this.adaptive.enabled ? 'adaptive' : 'fixed';
     return {
       allowed: this.stats.allowed,
       challenged: this.stats.challenged,
@@ -424,7 +584,7 @@ export class Gate {
       denied: this.stats.denied,
       rateLimited: this.stats.rateLimited,
       difficulties: this.stats.difficulties,
-      mode: this.adaptive.enabled ? (this.adaptive.shadow ? 'shadow' : 'adaptive') : 'fixed',
+      mode,
       baseDifficulty: this.adaptive.base,
       shadow,
     };
@@ -465,5 +625,3 @@ export function json(obj, status = 200, headers = {}) {
     headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
   });
 }
-
-export { solvePow, verifyPow };

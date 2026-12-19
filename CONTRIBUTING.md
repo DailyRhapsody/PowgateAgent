@@ -15,7 +15,10 @@ npm test
 git add -A && git commit -m "release: vX.Y.Z"
 git tag -a vX.Y.Z -m "adaptive-pow-gate vX.Y.Z"
 git push origin main --follow-tags
-gh release create vX.Y.Z --title "vX.Y.Z" --notes-file <(awk '/## X.Y.Z/{flag=1} flag' CHANGELOG.md)
+# release notes = the vX.Y.Z section of CHANGELOG.md (POSIX sh, no bash process substitution)
+awk '/^## /{ if ($0 ~ /vX.Y.Z/) { print; show=1; next } else if (show) exit } show' CHANGELOG.md > release-notes.md
+gh release create vX.Y.Z --title "vX.Y.Z" --notes-file release-notes.md
+rm -f release-notes.md
 ```
 
 - Semver: patch = fixes, minor = backward-compatible features/knobs, major = breaking API/policy/cookie changes.
